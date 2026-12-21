@@ -10,7 +10,7 @@ import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
-import { bootPending, drainBootPending, evictLoaderFile } from './BootScene';
+import { bootPending, drainBootPending, evictLoaderFile, queuedLoaderFile } from './BootScene';
 import {
   BREAKABLES, ENEMY_TILE_KIND, LEVEL_BY_MAP, MISSION_TILE_HERO, TILE, TILE_SIZE,
   gridToPos, type BreakableDef, type LevelData,
@@ -656,8 +656,10 @@ export class GameScene extends Phaser.Scene {
       this.load.off('loaderror', onErr);
       this.loadErrCleanup.delete(key);
     };
+    let myFile: Phaser.Loader.File | undefined;
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
+      if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
       this.load.off('loaderror', onErr);
       this.loadErrCleanup.delete(key);
       this.textures.off(`addtexture-${key}`, onAdd);
@@ -679,6 +681,7 @@ export class GameScene extends Phaser.Scene {
     this.load.once(`filecomplete-image-${key}`, onComplete);
     evictLoaderFile(this.load, 'image', key); // stall 掛住舊檔不擋重試
     this.load.image(key, mapTexturePath(id));
+    myFile = queuedLoaderFile(this.load, 'image', key);
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
   }
 
@@ -705,8 +708,10 @@ export class GameScene extends Phaser.Scene {
       this.load.off('loaderror', onErr);
       this.loadErrCleanup.delete(key);
     };
+    let myFile: Phaser.Loader.File | undefined;
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
+      if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
       this.load.off('loaderror', onErr);
       this.loadErrCleanup.delete(key);
       this.textures.off(`addtexture-${key}`, onAdd);
@@ -725,6 +730,7 @@ export class GameScene extends Phaser.Scene {
     this.load.once(`filecomplete-spritesheet-${key}`, onComplete);
     evictLoaderFile(this.load, 'spritesheet', key); // stall 掛住舊檔不擋重試
     this.load.spritesheet(key, path, { frameWidth: fw, frameHeight: fh });
+    myFile = queuedLoaderFile(this.load, 'spritesheet', key);
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
   }
 
@@ -745,7 +751,13 @@ export class GameScene extends Phaser.Scene {
     // 若仍在 Game 才移除（抵達時在 Menu 則保留供 INTRO 頁使用）
     if (this.textures.exists('flash-intro_anim')) {
       this.textures.remove('flash-intro_anim');
-    } else if (!this.introRemoveArmed) {
+    }
+    // exists 分支亦須 arm：Boot stall 時 intro 可能有重複 in-flight
+    // （Boot 原檔＋Menu drain 再 queue 一份，evict 只踢本 loader），
+    // 一份在 Menu 抵達被上方移除、另一份之後在 Game 完成會重新入
+    // cache 且無 listener 移除，約 33MiB 整場常駐。listener 只掛
+    // 一份、抵達時在 Menu 由 isActive 守衛保留，不誤刪
+    if (!this.introRemoveArmed) {
       this.introRemoveArmed = true;
       this.textures.once('addtexture-flash-intro_anim', () => {
         this.introRemoveArmed = false;
@@ -2156,8 +2168,10 @@ export class GameScene extends Phaser.Scene {
       this.loadErrCleanup.delete(`audio:${key}`);
       bgmInFlight.delete(key);
     };
+    let myFile: Phaser.Loader.File | undefined;
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
+      if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
       this.load.off('loaderror', onErr);
       this.loadErrCleanup.delete(`audio:${key}`);
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
@@ -2175,6 +2189,7 @@ export class GameScene extends Phaser.Scene {
     this.load.once(`filecomplete-audio-${key}`, onComplete);
     evictLoaderFile(this.load, 'audio', key); // stall 掛住舊檔不擋重試
     this.load.audio(key, `assets/audio/${key}.wav`);
+    myFile = queuedLoaderFile(this.load, 'audio', key);
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
   }
 
@@ -4392,7 +4407,10 @@ export class GameScene extends Phaser.Scene {
       if (file.key !== key) return;
       // stall watchdog 放行後舊 XHR 遲到 error：舊 closure 不可刷新
       // 失敗冷卻（與 watchdog attempt 守衛一致，第113輪）
-      if (this.flashPopupAttempt.get(id) !== attempt) return;
+      if (this.flashPopupAttempt.get(id) !== attempt) {
+        this.load.off('loaderror', onErr); // 自清防禦（watchdog finish 本已 off）
+        return;
+      }
       this.flashPopupFailed.set(id, this.mainFrame);
       // 404 的 addtexture once 永不觸發，不移除則冷卻重試每次多留一個
       // （stall 逾時路徑不經此處，保留 once 等遲到入 cache）

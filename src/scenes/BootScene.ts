@@ -99,6 +99,26 @@ export function evictLoaderFile(
   }
 }
 
+/** 取目前 queue 中 type+key 的 File 物件供 onErr 身分判定：離場
+ * shutdown 清 listener 但不 abort XHR，舊 attempt 檔案遲到 error
+ * 仍落在同一 loader emitter，新 attempt 的 onErr 只認 key 會誤觸
+ * （誤寫冷卻/誤清 in-flight/off 掉自己的 addtexture）。比對 File
+ * 物件身分，舊檔 error 直接忽略、繼續等本 attempt 檔案結果 */
+export function queuedLoaderFile(
+  load: Phaser.Loader.LoaderPlugin, type: string, key: string,
+): Phaser.Loader.File | undefined {
+  const l = load as unknown as Record<string,
+    Phaser.Structs.Set<Phaser.Loader.File> | undefined>;
+  for (const setName of ['list', 'inflight', 'queue']) {
+    const set = l[setName];
+    if (!set) continue;
+    for (const f of set.getArray()) {
+      if (f.type === type && f.key === key) return f;
+    }
+  }
+  return undefined;
+}
+
 /** text -> JSON 安全 parse 進 cache.json（缺檔/HTML fallback 只跳過不
  * 崩潰）；回傳是否成功入 cache。Boot create 與遲到補 parse 共用 */
 export function parseBootText(scene: Phaser.Scene, key: string): boolean {

@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { clearSave, resetSession } from '../systems/SaveManager';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { FLASH_INTRO_ANIM, playFlashAnim } from '../data/flashAnims';
-import { bootPending, drainBootPending, evictLoaderFile } from './BootScene';
+import { bootPending, drainBootPending, evictLoaderFile, queuedLoaderFile } from './BootScene';
 
 /**
  * 進入遊戲前畫面（原版 class_Screen_*，game.dcr 反編譯 1_80/94/96/97/99/303/304/306.ls）
@@ -293,8 +293,10 @@ export class MenuScene extends Phaser.Scene {
       this.introMusicErrCleanup = null;
       this.introMusicLoadAt = 0;
     };
+    let myFile: Phaser.Loader.File | undefined;
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== 'music_intro') return;
+      if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
       this.load.off('loaderror', onErr);
       this.introMusicErrCleanup = null;
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
@@ -311,6 +313,7 @@ export class MenuScene extends Phaser.Scene {
     this.load.once('filecomplete-audio-music_intro', onComplete);
     evictLoaderFile(this.load, 'audio', 'music_intro'); // stall 舊檔不擋重試
     this.load.audio('music_intro', 'assets/audio/music_intro.wav');
+    myFile = queuedLoaderFile(this.load, 'audio', 'music_intro');
     this.load.start();
   }
 
@@ -345,8 +348,10 @@ export class MenuScene extends Phaser.Scene {
       if (late) this.introFlashShownGen = this.pageGen;
       if (late && fb?.active) { fb.destroy(); if (this.introFallback === fb) this.introFallback = null; }
     };
+    let myFile: Phaser.Loader.File | undefined;
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== 'flash-intro_anim') return;
+      if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
       this.load.off('loaderror', onErr);
       this.introFlashErrCleanup = null;
       this.textures.off('addtexture-flash-intro_anim', onLate);
@@ -363,6 +368,7 @@ export class MenuScene extends Phaser.Scene {
     evictLoaderFile(this.load, 'spritesheet', 'flash-intro_anim');
     this.load.spritesheet('flash-intro_anim', 'assets/flash/intro_anim.webp',
       { frameWidth: 600, frameHeight: 241 });
+    myFile = queuedLoaderFile(this.load, 'spritesheet', 'flash-intro_anim');
     this.load.start();
   }
 
