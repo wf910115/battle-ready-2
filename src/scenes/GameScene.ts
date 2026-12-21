@@ -596,7 +596,7 @@ export class GameScene extends Phaser.Scene {
   private bgmUnlocked = false; // 瀏覽器自動播放：首次按鍵/載入畫面確認後才 startMusic
   private viewClock = 0;
   private posZListenersBound = false; // scene events shutdown 不清除，只綁一次
-  private introRemoveArmed = false; // intro_anim 遲到移除 listener 只掛一份
+  private introRemoveHandler: (() => void) | null = null; // intro_anim 遲到移除常駐 listener（shutdown off）
   private playerClock = 0; // 玩家移動 30fps 邏輯幀累積器（moveBy 即時位移）
 
   constructor() {
@@ -754,21 +754,27 @@ export class GameScene extends Phaser.Scene {
     }
     // exists 分支亦須 arm：Boot stall 時 intro 可能有重複 in-flight
     // （Boot 原檔＋Menu drain 再 queue 一份，evict 只踢本 loader），
-    // 一份在 Menu 抵達被上方移除、另一份之後在 Game 完成會重新入
-    // cache 且無 listener 移除，約 33MiB 整場常駐。listener 只掛
-    // 一份、抵達時在 Menu 由 isActive 守衛保留，不誤刪
-    if (!this.introRemoveArmed) {
-      this.introRemoveArmed = true;
-      this.textures.once('addtexture-flash-intro_anim', () => {
-        this.introRemoveArmed = false;
+    // 遲到副本在 Game 完成會重新入 cache，約 33MiB 整場常駐。
+    // 須常駐 listener 而非 once：兩份都在 Game 抵達時 once 只擋
+    // 第一份、第二份無人移除（第115輪，114輪 arm 殘餘情形）。
+    // 抵達時在 Menu 由 isActive 守衛保留供 INTRO 頁，不誤刪；
+    // shutdown off 防跨場累積（textures emitter 全域存活）
+    if (!this.introRemoveHandler) {
+      const onIntroAdd = (): void => {
         if (this.scene.isActive() && this.textures.exists('flash-intro_anim')) {
           this.textures.remove('flash-intro_anim');
         }
+      };
+      this.introRemoveHandler = onIntroAdd;
+      this.textures.on('addtexture-flash-intro_anim', onIntroAdd);
+      this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+        this.textures.off('addtexture-flash-intro_anim', onIntroAdd);
+        if (this.introRemoveHandler === onIntroAdd) this.introRemoveHandler = null;
       });
     }
     // Boot stall 後 intro_anim 在 Menu drain 載入成功、玩家快速進
     // Game 時 bootPending 條目仍在：上方已移除紋理，750 幀 recheck
-    // 冷卻屆滿會在 Game 內重新 queue 且 introRemoveArmed=false 整場
+    // 冷卻屆滿會在 Game 內重新 queue 且常駐移除 listener 雖擋得住、
     // 保留、釋放設計失效。進 Game 先剔除該條目（回 Menu INTRO 由
     // ensureIntroFlash 重載，靜圖 fallback 先行）
     for (let i = bootPending.length - 1; i >= 0; i--) {
@@ -2668,6 +2674,11 @@ export class GameScene extends Phaser.Scene {
     this.inputLockFrame = 0; // 同理：changeLevel 的 lockInput(99999) 未清會蓋住結算/回大廳鎖、約55分鐘不能操作
     this.allFade = null; this.allFader?.setVisible(false); // 同理：淡出黑幕未清會蓋住結算訊息至 210f
     this.settlingMission = done;
+    // 結算入口使彈窗 X 延遲佇列失效（比照 prepareForceJump）：
+    // 彈窗按住 X 接受、關窗後 1 幀內 WINNER 進結算，佇列執行時
+    // changeLevelPhase/mission 皆 false 會誤落 cancel 分支在結算期
+    // 開輪盤，型態/能量脫鉤（第115輪）
+    this.popupQueueSeq++;
     const wasCompleted = this.completed.has(done.id);
     // missionCompleted 原版在 MISSION_COMPLETE 第 240 幀才標記（1_158.ls），
     // 期間以密技跳關不算完成；justBeatMission 只在首次完成時成立
@@ -2724,6 +2735,11 @@ export class GameScene extends Phaser.Scene {
       this.player.setForm(null);
       this.buildTerminals();
       this.loadMap('lobby'); // loadMap 會把終端機移到原版任務標記位置
+      // 結算初始鎖 240+175+60 以首次完成計；lockInput 只延不縮，
+      // 不先清零重打路徑 35+60 會被舊鎖蓋住、COUNTDOWN 後多鎖
+      // 約 140 幀不能操作（第115輪）。240f 到點舊鎖本應只剩
+      // 175+60，兩分支皆重新上鎖，清零安全
+      this.inputLockFrame = 0;
       if (!justBeat) {
         // 重打完成：原版 INTRO 後直接 COUNTDOWN，不進 MISSION_COUNT、不自動進 Boss
         this.lockInput(35 + 60);
@@ -2890,6 +2906,7 @@ export class GameScene extends Phaser.Scene {
     this.inputLockFrame = 0; // 同 completeMission：清 changeLevel 99999 鎖
     this.allFade = null; this.allFader?.setVisible(false); // 同 completeMission：WINNER retrigger 黑幕不蓋重啟結算期
     this.winGameStarted = true;
+    this.popupQueueSeq++; // 同 completeMission：結算期彈窗 X 佇列失效
     audioMgr(this).stopSound('boss_spin'); // spin action stop（1_139.ls）
     this.bossActive = false;
     this.transform.energyDurationFrames = TransformSystem.ENERGY_FRAMES; // 回大廳 900 幀
@@ -7354,7 +7371,8 @@ export class GameScene extends Phaser.Scene {
             // xPhysicallyDown。佇列 delayedCall 一幀使整體慢一幀（同 DEACTIVATE/
             // 變回分支既有偏差，F15 跳載入時 ROTATE age8 而非 9）
             this.transform.forceActivate();
-          } else if (!this.mission && !this.worldFrozen && !this.screenWait) {
+          } else if (!this.mission && !this.worldFrozen && !this.screenWait
+            && !this.settlePhase && !this.settlingMission) {
             // cancel：X 仍按住開輪盤；關閉至執行間已放開視同 popup 內放開，
             // 播 DEACTIVATE 不開輪盤
             if (this.xPhysicallyDown) this.transform.onXDown(this.time.now);

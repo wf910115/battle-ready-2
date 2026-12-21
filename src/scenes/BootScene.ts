@@ -72,6 +72,7 @@ const TILESET_THEMES_TO_LOAD: readonly MapTheme[] = [
 interface BootPendingFile {
   type: string; key: string; url: string; config?: unknown;
   queuedAt: number; failedAt: number;
+  file?: Phaser.Loader.File; // 本 attempt queue 的 File 物件（loaderror 身分判定）
 }
 export const bootPending: BootPendingFile[] = [];
 const bootDrainArmed = new WeakSet<Phaser.Scene>();
@@ -184,6 +185,7 @@ export function drainBootPending(scene: Phaser.Scene): void {
         () => scene.load.off(`filecomplete-text-${f.key}`, onTextDone));
       scene.load.once(`filecomplete-text-${f.key}`, onTextDone);
     } else continue;
+    f.file = queuedLoaderFile(scene.load, f.type, f.key);
     f.queuedAt = now;
     queued = true;
   }
@@ -197,8 +199,12 @@ export function drainBootPending(scene: Phaser.Scene): void {
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN,
       () => bootDrainArmed.delete(scene));
     scene.load.on('loaderror', (file: Phaser.Loader.File) => {
-      const f = bootPending.find((p) => p.type === file.type && p.key === file.key);
-      if (f) { f.failedAt = performance.now(); f.queuedAt = 0; }
+      // File 物件身分判定（同五處 ensure 第114輪）：只比 type+key
+      // 時，舊 attempt 遲到 error 會誤寫新 attempt 的 failedAt/
+      // 清 queuedAt（重試延後或重複 queue 解碼），ensure 類同 key
+      // 檔案 error 亦誤標 bootPending 條目（第115輪）
+      const f = bootPending.find((p) => p.file === file);
+      if (f) { f.failedAt = performance.now(); f.queuedAt = 0; f.file = undefined; }
     });
   }
   scene.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
