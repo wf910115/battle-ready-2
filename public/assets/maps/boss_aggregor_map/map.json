@@ -1,0 +1,39 @@
+{
+ "id": "boss_aggregor",
+ "kind": "boss",
+ "background": "boss_aggregor_map.png",
+ "start": [
+  140,
+  1080
+ ],
+ "exit": [
+  1460,
+  140
+ ],
+ "walls": [],
+ "badges": [],
+ "obstacles": [
+  {
+   "x": 180,
+   "y": 880,
+   "texture": "boss_aggregor_obstacle_1.png"
+  },
+  {
+   "x": 500,
+   "y": 560,
+   "texture": "boss_aggregor_obstacle_2.png"
+  },
+  {
+   "x": 820,
+   "y": 880,
+   "texture": "boss_aggregor_obstacle_3.png"
+  },
+  {
+   "x": 1150,
+   "y": 380,
+   "texture": "boss_aggregor_obstacle_4.png"
+  }
+ ],
+ "note": "換地圖覆蓋 *_map.png；改起點/終點/牆/勳章位置改本檔",
+ "theme": "micro"
+}

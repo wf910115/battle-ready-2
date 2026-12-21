@@ -1,0 +1,6 @@
+{
+  "perMission": 10,
+  "texture": "badge.png",
+  "score": 100,
+  "note": "每關收集數量改 perMission；換圖覆蓋 badge.png"
+}

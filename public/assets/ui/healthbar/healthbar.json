@@ -1,0 +1,9 @@
+{
+  "maxHp": 100,
+  "segmentFull": "segment_full.png",
+  "segmentEmpty": "segment_empty.png",
+  "watchIcon": "watch_icon.png",
+  "barBackground": "bar_background.png",
+  "reference": "reference.png",
+  "note": "改血量上限改 maxHp；換圖直接覆蓋同名 PNG"
+}

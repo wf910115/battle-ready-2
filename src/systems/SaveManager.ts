@@ -1,0 +1,425 @@
+import { LingoFish } from './LingoFish';
+import { ALIENS } from '../data/aliens';
+
+/**
+ * 存檔（class_SaveManager 1_91.ls + class_LingoFish 1_79.ls + prepareMovie 1_111.ls）
+ * 原版：SAVE_FORMAT_VERSION="4"、fileName="Ben10_BattleReady"、SAVE_PARAM_COUNT=3、
+ * key="e.Jz18@$"，存 string([version, g.missionCompleted, g.points])
+ *（Lingo list 字串，如 ["4", [#CHAR_FOURARMS: 0, ...], 0]）
+ * 經 LingoFish（Blowfish）加密 + base64 後 setPref；
+ * 開機 prepareMovie 先給預設值（points=0、missionCompleted 全 0）再 load() 覆蓋，
+ * load 驗證 list 長度=3 且 version 相符才套用，否則保留預設。
+ * 本專案以 localStorage 取代 setPref/getPref，格式與原版完全相同
+ *（與原版 Shockwave 存檔字串互通）；另相容讀取本專案舊版 JSON 格式，
+ * 下次 save 即寫回原版格式，不遺失既有進度。
+ * 注意：原版只存 missionCompleted 與 points，health 不存檔（g.health 僅跨關延續，
+ * 每次開機 prepareMovie 重置 100）。
+ */
+
+/** missionCompleted 的十位原版英雄（順序照 1_91/1_111.ls 的 propList） */
+export const SAVE_HERO_IDS = [
+  'fourarms', 'greymatter', 'diamondhead', 'ghostfreak', 'heatblast',
+  'ripjaw', 'stinkfly', 'upgrade', 'xlr8', 'wildmutt',
+] as const;
+
+/** SAVE_HERO_IDS 對應的原版 symbol（1_111.ls missionCompleted propList） */
+const SAVE_HERO_SYMBOLS = [
+  'CHAR_FOURARMS', 'CHAR_GRAYMATTER', 'CHAR_DIAMONDHEAD', 'CHAR_GHOSTFREAK',
+  'CHAR_HEATBLAST', 'CHAR_RIPJAW', 'CHAR_STINKFLY', 'CHAR_UPGRADE',
+  'CHAR_XLR8', 'CHAR_WILDMUTT',
+] as const;
+
+/**
+ * 第二階段完成 id 驗證：白名單 = ALIENS 中 stage:2 的 id（名單實裝後
+ * 自動生效；目前全 stage:1，現存 extra 必然是孤兒/手改，一律丟棄）。
+ * 存檔被竄改/損壞時任意字串不得混入 completed，否則完成計數與
+ * Boss 門判定被污染、孤兒 extra 被每次 save 永久重存；不合格者
+ * 靜默略過不崩潰。
+ */
+function sanitizeStage2Extra(ids: Iterable<unknown>): string[] {
+  const allowed = new Set(ALIENS.filter((a) => a.stage === 2).map((a) => a.id));
+  const out: string[] = [];
+  for (const id of ids) {
+    if (typeof id === 'string' && allowed.has(id) && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+const SAVE_FORMAT_VERSION = '4';
+const SAVE_PARAM_COUNT = 3;
+const FILE_NAME = 'Ben10_BattleReady';
+const KEY = 'e.Jz18@$'; // class_SaveManager new（1_91.ls）
+
+// ---- 多分頁清檔防復活（續作追加，原版單機無此問題）----
+// A 分頁 clearSave 後，B 分頁 GameScene/session 複本仍是舊值，下一次
+// saveGame 的 union/max 會把舊進度整包復活。解法：clearSave 先 bump
+// epoch；B 每次 save/get/sync 重讀 epoch 比對（storage 事件只是即時
+// 觸發器，漏接也擋得住），epoch 不同改 delta 模式——只把「上次提交
+// 之後新增」的完成/分數疊到磁碟現值上，舊複本重複 save 的 delta 為
+// 空、不復活，A 清檔後的新進度也不被抹掉。單分頁 epoch 永遠相符，
+// 走原 union/max 路徑行為不變。
+const EPOCH_KEY = 'Ben10_BattleReady_epoch';
+let baselineEpoch: string | null = null; // lastSubmitted 所屬 epoch
+let lastSubmitted: { completed: Set<string>; points: number } | null = null;
+let externalClearPending = false;
+let lastEpochCheck = 0;
+function readEpoch(): string {
+  try {
+    const v = localStorage.getItem(EPOCH_KEY);
+    return v !== null && /^\d{1,9}$/.test(v) ? v : '0';
+  } catch { return '0'; }
+}
+function bumpEpoch(): void {
+  try {
+    localStorage.setItem(EPOCH_KEY, String((parseInt(readEpoch(), 10) + 1) % 1000000000));
+  } catch { /* epoch 寫入失敗退化為舊行為，不擋清檔 */ }
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    // 只設旗標：不可在此重置 baseline/session，GameScene 複本還活著，
+    // baseline 一旦重置成清檔後零值，舊複本下次 save 的 delta 就變成
+    // 整包舊進度當場復活。實際 resync 在 save/get/sync/大廳閒置時做。
+    if (e.key === EPOCH_KEY && e.newValue !== baselineEpoch) externalClearPending = true;
+    // 主檔 removal 輔助訊號：bumpEpoch quota 失敗（epoch 未曾建立+
+    // 餘裕不足）時 epoch 不變、他分頁無從察覺清檔；全專案只有
+    // clearSave remove 主檔、無誤報。不可監聽主檔一般寫入：正常
+    // save 與新分頁全零 save 與清檔全零不可區分，誤設 pending 會
+    // 使大廳 resync 丟棄已提交進度（比原漏洞嚴重）
+    if ((e.key === FILE_NAME && e.newValue === null) || e.key === null) {
+      externalClearPending = true;
+    }
+  });
+}
+
+/** LingoFish 實例快取（金鑰排程 521 次 Encipher，只算一次） */
+let fish: LingoFish | null = null;
+function lingoFish(): LingoFish {
+  fish ??= new LingoFish(KEY);
+  return fish;
+}
+
+export interface SaveData {
+  completed: Set<string>;
+  points: number;
+}
+
+/** 解析原版 Lingo list 字串（value()）：["4", [#CHAR_...: 0/1, ...], points] */
+const LINGO_NUM = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`;
+function parseLingoSave(plain: string): SaveData | null {
+  // 原版 value() + count=3 驗證（1_91.ls:28-39）：尾端多餘參數/垃圾一律拒絕，
+  // 故 regex 尾端錨定；數字文法比照 Lingo（+100、.5、1e6 皆可解析）
+  const m = plain.match(new RegExp(
+    String.raw`^\[\s*"([^"]*)"\s*,\s*\[([^\]]*)\]\s*,\s*(${LINGO_NUM})\s*\]\s*$`,
+  ));
+  if (!m || m[1] !== SAVE_FORMAT_VERSION) return null;
+  const record = new Map<string, number>();
+  for (const e of m[2].matchAll(new RegExp(String.raw`#(\w+)\s*:\s*(${LINGO_NUM})`, 'g'))) {
+    record.set(e[1], Number(e[2]));
+  }
+  // 完成判定原版以真值（1_158.ls）：非零即完成（2/-1/0.5 皆算）
+  const completed = new Set<string>(
+    SAVE_HERO_IDS.filter((_, i) => (record.get(SAVE_HERO_SYMBOLS[i]) ?? 0) !== 0),
+  );
+  const points = Number(m[3]);
+  return { completed, points: clampPoints(points) };
+}
+
+/** points 邊界：顯示 9 位（1_146.ls）；clamp 避免超大值寫出指數表示法污染存檔 */
+function clampPoints(points: number): number {
+  if (!Number.isFinite(points)) return 0;
+  return Math.max(-999999999, Math.min(999999999, points));
+}
+
+/** 相容讀取本專案舊版格式：base64(JSON [version, record, points]) */
+function parseLegacySave(decoded: string): SaveData | null {
+  const l = JSON.parse(decoded) as unknown;
+  if (!Array.isArray(l) || l.length !== SAVE_PARAM_COUNT) return null;
+  if (l[0] !== SAVE_FORMAT_VERSION) return null;
+  const record = (l[1] ?? {}) as Record<string, unknown>;
+  const completed = new Set<string>(
+    SAVE_HERO_IDS.filter((id) => record[id] === 1 || record[id] === true),
+  );
+  const points = typeof l[2] === 'number' ? clampPoints(l[2]) : 0;
+  return { completed, points };
+}
+
+/** load（1_91.ls）：無存檔/格式不符回傳 null，呼叫端保留預設值；永不 throw（安全 fallback） */
+export function loadSave(): SaveData | null {
+  try {
+    const s = localStorage.getItem(FILE_NAME);
+    if (!s || s.length > 8192) return null; // 合法存檔 base64 <300 字元，防竄改長字串
+    const cipher = atob(s); // base64decode
+    // 原版：value(lf.Decrypt(base64decode(s)))，驗證 list 長度與 version
+    const plain = lingoFish().decrypt(cipher).replace(/\0+$/, '');
+    return parseLingoSave(plain) ?? parseLegacySave(cipher);
+  } catch {
+    return null;
+  }
+}
+
+/** save（1_91.ls）：base64encode(lf.Encrypt(string([version, missionCompleted, points]))) */
+export function saveGame(
+  completed: ReadonlySet<string>, points: number, opts?: { merge?: boolean },
+): void {
+  try {
+    points = clampPoints(points); // 非有限值（NaN）會毒化 union/delta/baseline
+    // 多分頁合併：寫入前重讀磁碟，completed 取 union、points 取 max
+    // （兩者全專案只增不減，單調性成立，單分頁行為不變）。舊分頁以
+    // 記憶體舊值整包盲寫會抹除另一分頁剛完成的任務/分數。clearSave
+    // 傳 merge:false，否則清檔當場被自己復活。
+    const submitted = { completed: new Set(completed), points };
+    let merged: ReadonlySet<string> = completed;
+    let mergedPoints = points;
+    let epoch = baselineEpoch ?? '0';
+    let externalClear = false;
+    if (opts?.merge !== false) {
+      epoch = readEpoch();
+      externalClear = externalClearPending
+        || (baselineEpoch !== null && epoch !== baselineEpoch);
+      const disk = loadSave();
+      if (externalClear) {
+        // 外部分頁清過檔：只疊加上次提交後新增的 delta 到磁碟現值
+        externalClearPending = true;
+        const base = lastSubmitted ?? submitted;
+        const deltaMerged = new Set(disk?.completed ?? []);
+        for (const id of submitted.completed) {
+          if (!base.completed.has(id)) deltaMerged.add(id);
+        }
+        merged = deltaMerged;
+        mergedPoints = (disk?.points ?? 0) + Math.max(0, points - base.points);
+      } else if (disk) {
+        merged = new Set([...completed, ...disk.completed]);
+        mergedPoints = Math.max(points, disk.points);
+      }
+    }
+    const props = SAVE_HERO_IDS
+      .map((id, i) => `#${SAVE_HERO_SYMBOLS[i]}: ${merged.has(id) ? 1 : 0}`)
+      .join(', ');
+    // points 定點格式輸出（浮點保留小數照原版 1_91.ls，但不用指數表示法，
+    // 否則 >=1e21 寫出的存檔下次 load 解析失敗、整份進度遺失）
+    const p = clampPoints(mergedPoints);
+    const pStr = Number.isInteger(p) ? p.toFixed(0)
+      : p.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    const plain = `["${SAVE_FORMAT_VERSION}", [${props}], ${pStr}]`;
+    localStorage.setItem(FILE_NAME, btoa(lingoFish().encrypt(plain)));
+    // 主存檔寫入成功才更新 baseline（失敗保留舊值，下次 save 重算
+    // delta 不遺失）。baseline 一律是 submitted（本複本提交值）而非
+    // merged：delta=複本-baseline，他分頁 union 進來但不在複本內的
+    // id 本來就不會進 delta，用 merged 反而污染——外部清檔後本複本
+    // 合法重打該任務/得分未超他分頁高分時，delta 被誤判已提交而
+    // 吞掉、進度遺失。resyncSession 例外：session 複本同步換成
+    // merged，baseline=merged 才一致。
+    // externalClearPending 保留至 resync（GameScene 複本尚未同步）。
+    lastSubmitted = submitted;
+    baselineEpoch = opts?.merge === false ? readEpoch() : epoch;
+    if (opts?.merge === false) externalClearPending = false;
+    // 第二階段完成 id 不在原版十位 propList，另存 key 不動原版格式
+    //（比照 STAGE_KEY）；否則每次 save 被靜默丟棄、重開消失
+    // extra 同樣 union 磁碟值；十位未滿時為孤兒紀錄不重存（同 getSession guard）
+    let diskExtra: unknown[] = [];
+    if (opts?.merge !== false) {
+      try {
+        const rawStr = localStorage.getItem(STAGE2_COMPLETED_KEY) ?? '[]';
+        const raw = (rawStr.length > 4096 ? [] : JSON.parse(rawStr)) as unknown;
+        if (Array.isArray(raw)) diskExtra = raw;
+      } catch { /* 讀取失敗只用傳入值，不崩潰 */ }
+    }
+    // 孤兒 stage 自癒：merged 十位未滿時 stage2 必不合法（合法 stage2
+    // 時 union/delta merged 必全滿，不誤刪），每次 save 順手移除，
+    // 補 clearSave stage remove 失敗+同 session 重打滿十位的殘留
+    // （extra 有下方重寫 [] 自癒，stage 原本沒有）
+    if (!SAVE_HERO_IDS.every((id) => merged.has(id))) {
+      try { localStorage.removeItem(STAGE_KEY); } catch { /* 安全 fallback */ }
+    }
+    const extra = SAVE_HERO_IDS.every((id) => merged.has(id))
+      ? sanitizeStage2Extra([...merged, ...diskExtra]) : [];
+    try {
+      localStorage.setItem(STAGE2_COMPLETED_KEY, JSON.stringify(extra));
+    } catch {
+      // quota 失敗：remove 舊值釋放空間後重試一次（新值僅略大於舊值
+      // 時仍可能失敗，屬可接受殘餘；下一次 saveGame 亦會自然重寫）。
+      // 主存檔不做此重試：同尺寸覆寫 quota 滿時通常仍成功，remove
+      // 後崩潰反而遺失舊進度
+      try {
+        localStorage.removeItem(STAGE2_COMPLETED_KEY);
+        localStorage.setItem(STAGE2_COMPLETED_KEY, JSON.stringify(extra));
+      } catch { /* 安全 fallback：extra 缺席等效 [] */ }
+    }
+  } catch {
+    // localStorage 不可用（隱私模式等）只略過存檔，不崩潰
+  }
+}
+
+/** 清除存檔（標題畫面 NEWGAME combo，class_Screen_Title 1_99.ls）：全 0 + points 0 後 save */
+export function clearSave(): void {
+  const epochBefore = readEpoch();
+  bumpEpoch(); // 先 bump：其他分頁據此辨識清檔、改 delta 模式防復活
+  // 先移除主存檔再寫全零：主 key setItem 拋錯（quota 滿/隱私模式）時
+  // 若只刪 stage/extra，畫面看似已清、重開舊進度卻復活。remove 在
+  // quota 滿時通常仍可執行；缺主檔走預設值與全零等效。三 key 各自 try，任一失敗不擋其餘清除。
+  try { localStorage.removeItem(FILE_NAME); } catch { /* 安全 fallback */ }
+  try { localStorage.removeItem(STAGE_KEY); } catch { /* 同上 */ }
+  try { localStorage.removeItem(STAGE2_COMPLETED_KEY); } catch { /* 同上 */ }
+  // 第一次 bump quota 失敗才在 remove 釋放空間後重試（正常路徑零
+  // 變化、不動 baseline/雙 bump 語意）；重試佔用 extra 釋放空間，
+  // 主檔全零仍寫得進（剛 remove），最差 extra 重寫失敗=缺席等效 []
+  if (readEpoch() === epochBefore) bumpEpoch();
+  saveGame(new Set(), 0, { merge: false }); // 清檔不合併，免舊進度復活
+  bumpEpoch(); // 結尾再 bump：他分頁若在 bump->寫零窗內 resync 讀到舊
+  // 磁碟並把 baselineEpoch 設為第一次 bump 的 epoch，第二次 bump 使其
+  // 作廢、下次 save/resync 重走 delta，不整包復活（resetSession 讀新值）
+  externalClearPending = false; // 同分頁清檔 baseline 已重置，不誤觸 delta
+  resetSession(); // session 同步清零不靠呼叫端自覺（漏補經 syncSession 復活）
+}
+
+// ---- 續作第二階段 stage 存檔（原版無此欄位，另存 key 不動原版格式）----
+const STAGE_KEY = 'Ben10_BattleReady_stage';
+const STAGE2_COMPLETED_KEY = 'Ben10_BattleReady_stage2completed';
+export function saveStage(stage: 1 | 2): boolean {
+  // 外部清檔後舊複本的 stage=2 轉換一律不寫回：唯一呼叫點是 Boss 勝
+  // 轉換，pending/epoch mismatch 當下呼叫者必為舊血統複本，合法新
+  // 血統路徑（清檔者本人/清檔後新開/已 resync）epoch 必然相符。
+  // 不可加「磁碟十位已全滿仍放行」例外：全滿是必要非充分條件，
+  // 新血統重打滿十位但未打阿貝多時，舊血統 Boss 勝會跳過新血統
+  // 阿貝多直接 stage2。本地 stage 由大廳閒置 resync 修正
+  if (stage === 2 && (externalClearPending
+    || (baselineEpoch !== null && readEpoch() !== baselineEpoch))) {
+    externalClearPending = true;
+    return false; // 拒寫=舊血統，呼叫端本地 stage 不翻
+  }
+  try {
+    localStorage.setItem(STAGE_KEY, String(stage));
+  } catch {
+    // quota 失敗重試：stage key 首次轉換不存在、無舊值可釋放，改
+    // remove extra——轉換當下 extra 必為 []/孤兒（stage2 進度不可能
+    // 存在於首次轉換前），犧牲安全；依賴唯一呼叫序 saveStage 後必
+    // 跟 saveGame 重寫 extra，寫不進時缺席等效 []
+    try {
+      localStorage.removeItem(STAGE2_COMPLETED_KEY);
+      localStorage.setItem(STAGE_KEY, String(stage));
+    } catch { /* 安全 fallback：重開降回 stage1、門照開不軟鎖 */ }
+  }
+  return true; // quota 失敗仍 true：保留本地 stage2、重開降回既有語意
+}
+
+// ---- session 狀態（prepareMovie 1_111.ls：load 只在開機一次，之後 g.* 為
+// session 權威值，回標題再進遊戲不重讀 pref；firstPlay 同理只在開機為 1）----
+export interface SessionState {
+  completed: Set<string>;
+  points: number;
+  stage: 1 | 2;
+  firstPlay: boolean;
+}
+let session: SessionState | null = null;
+/** 自磁碟載入 session（原 getSession 載入邏輯）；同步重置 baseline */
+function loadSessionFromDisk(firstPlay: boolean): SessionState {
+    const saved = loadSave();
+    const completed = saved?.completed ?? new Set<string>();
+    try {
+      const extraStr = localStorage.getItem(STAGE2_COMPLETED_KEY) ?? '[]';
+      const extra = (extraStr.length > 4096 ? [] : JSON.parse(extraStr)) as unknown;
+      // 孤兒 extra guard：第一階段十位未滿時第二階段完成紀錄不可能合法
+      // （主存檔遺失/損壞但 extra 殘留），不載入、之後 save 亦不再重存
+      if (Array.isArray(extra) && SAVE_HERO_IDS.every((id) => completed.has(id))) {
+        for (const id of sanitizeStage2Extra(extra)) completed.add(id);
+      } else if (Array.isArray(extra) && extra.length) {
+        // 孤兒 extra 自癒刪除：十位未滿時必不合法，留著日後十位全滿會誤載
+        try { localStorage.removeItem(STAGE2_COMPLETED_KEY); } catch { /* 同上 */ }
+      }
+    } catch { /* 第二階段進度讀取失敗只略過，不崩潰 */ }
+    let stage: 1 | 2 = 1;
+    try { if (localStorage.getItem(STAGE_KEY) === '2') stage = 2; } catch { /* 預設第一階段 */ }
+    // 孤兒 stage guard：主存檔遺失/損壞但 STAGE_KEY=2 時 completed 未滿
+    // 十位，降回第一階段，避免跳過阿貝多直接打第二階段 Boss
+    if (stage === 2 && !SAVE_HERO_IDS.every((id) => completed.has(id))) {
+      stage = 1;
+      // 孤兒 stage 自癒刪除：合法 stage2 必十位全滿，留著日後全滿會跳過阿貝多
+      try { localStorage.removeItem(STAGE_KEY); } catch { /* 同上 */ }
+    }
+    const loaded: SessionState = {
+      completed,
+      points: saved?.points ?? 0,
+      stage,
+      firstPlay,
+    };
+    // 新複本血統自載入值開始：baseline 重置於此安全（呼叫端隨即以
+    // 載入值建立複本）；pending 清除
+    lastSubmitted = { completed: new Set(completed), points: loaded.points };
+    baselineEpoch = readEpoch();
+    externalClearPending = false;
+    return loaded;
+}
+export function getSession(): SessionState {
+  if (!session) {
+    session = loadSessionFromDisk(true);
+  } else if (externalClearPending
+    || (baselineEpoch !== null && readEpoch() !== baselineEpoch)) {
+    // 外部分頁清過檔：session 複本已失效，重載磁碟（唯一呼叫點
+    // GameScene.create，新複本由此開始）
+    session = loadSessionFromDisk(session.firstPlay);
+  }
+  return session;
+}
+/**
+ * 外部清檔後把「磁碟現值 + 本複本未提交 delta」設為新 session 並回傳；
+ * 無外部清檔回 null。GameScene 大廳閒置時呼叫即時同步複本。
+ * epoch 重讀以 1 秒節流（補 storage 事件漏接，熱路徑不每幀讀 storage）。
+ */
+export function resyncAfterExternalClear(
+  completed: ReadonlySet<string>, points: number,
+): SessionState | null {
+  if (!externalClearPending) {
+    const now = Date.now();
+    if (now - lastEpochCheck < 1000) return null;
+    lastEpochCheck = now;
+    if (baselineEpoch === null || readEpoch() === baselineEpoch) return null;
+  }
+  return resyncSession(completed, points);
+}
+function resyncSession(completed: ReadonlySet<string>, points: number): SessionState {
+  const base = lastSubmitted ?? { completed: new Set(completed), points };
+  const deltaIds = [...completed].filter((id) => !base.completed.has(id));
+  const deltaPoints = Math.max(0, points - base.points);
+  const disk = loadSessionFromDisk(session?.firstPlay ?? true);
+  const merged = new Set(disk.completed);
+  for (const id of deltaIds) {
+    if ((SAVE_HERO_IDS as readonly string[]).includes(id)) merged.add(id);
+  }
+  if (SAVE_HERO_IDS.every((id) => merged.has(id))) {
+    for (const id of sanitizeStage2Extra(deltaIds)) merged.add(id);
+  }
+  session = {
+    completed: merged,
+    points: disk.points + deltaPoints,
+    stage: disk.stage,
+    firstPlay: disk.firstPlay,
+  };
+  lastSubmitted = { completed: new Set(merged), points: session.points };
+  baselineEpoch = readEpoch();
+  externalClearPending = false;
+  return session;
+}
+/** GameScene shutdown 時把 session 權威值寫回（不重讀存檔） */
+export function syncSession(completed: ReadonlySet<string>, points: number, stage: 1 | 2): void {
+  if (session && (externalClearPending
+    || (baselineEpoch !== null && readEpoch() !== baselineEpoch))) {
+    // 外部清檔過：不可把舊複本整包寫回 session（下次 save 復活），
+    // 改磁碟現值 + delta；stage 取磁碟值
+    resyncSession(completed, points);
+    return;
+  }
+  const s = getSession();
+  s.completed = new Set(completed);
+  s.points = points;
+  s.stage = stage;
+  lastSubmitted = { completed: new Set(completed), points };
+  baselineEpoch = readEpoch();
+}
+/** NEWGAME 清檔後 session 同步清零（firstPlay 原版不因 combo 重置，保留） */
+export function resetSession(): void {
+  const firstPlay = session?.firstPlay ?? true;
+  session = { completed: new Set(), points: 0, stage: 1, firstPlay };
+  lastSubmitted = { completed: new Set(), points: 0 };
+  baselineEpoch = readEpoch();
+  externalClearPending = false;
+}
