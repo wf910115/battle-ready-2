@@ -4238,11 +4238,20 @@ export class GameScene extends Phaser.Scene {
         if (!this.mission && !this.inBossLevel && !playerBusy
           && this.playerTouched(o.x, o.y, 40)
           && this.gameFrame - this.levelStartFrame - this.bossDoorMsgAt > 300) {
+          // 走動中閒置閘門不套用 resync：觸門前強制同步一次，免他分頁
+          // 清檔後以 stale 全破複本繞過門檻（或他分頁全破誤報 bosslocked）。
+          // 變身中不強制（型態與新 stage 不一致），改以 stale 擋門；
+          // stage 翻轉已 loadMap 傳送回起點，本幀不開門、不吃冷卻。
+          const flipped = !this.transform.transformed && !this.player.form
+            && !this.transform.busy && this.applyLobbyResync();
+          if (!flipped) {
           this.bossDoorMsgAt = this.gameFrame - this.levelStartFrame;
-          if (this.stageAliens().every((a) => this.completed.has(a.id))) {
+          if (!isStaleLineage()
+            && this.stageAliens().every((a) => this.completed.has(a.id))) {
             this.pendingStartBoss = true;
           } else {
             this.showHudMessage('bosslocked', 45, false); // 唯一不帶 b10_miss_window 的 showMessage（1_133.ls）
+          }
           }
         }
       } else if (o.kind === 'finish') {
@@ -4648,6 +4657,27 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.centerOn(this.viewCenter[0], this.viewCenter[1]);
   }
 
+  /** 套用外部清檔/他分頁推進 resync（大廳閒置與 Boss 門觸碰共用）；
+   * 回傳 stage 是否翻轉（翻轉時已 loadMap 傳送回起點）。無 pending 回 false。 */
+  private applyLobbyResync(): boolean {
+    const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
+    if (!sess) return false;
+    const prevStage = this.stage;
+    this.completed = new Set(sess.completed);
+    this.score = sess.points;
+    this.displayScore = sess.points;
+    this.scoreTarget = sess.points;
+    this.scoreStart = sess.points;
+    this.scoreTicks = 0;
+    this.stage = sess.stage;
+    // stage 翻轉（外部清檔/他分頁推進）：終端機與串流標記須依新 stage
+    // 重建，否則 stage2 名單落地後 markerUpdate 查不到 openId/開舊英雄；
+    // 同 stage 一般 resync 不重建、不重置玩家位置
+    if (sess.stage !== prevStage) { this.buildTerminals(); this.loadMap('lobby'); return true; }
+    this.refreshLobbyCompositeVisuals();
+    return false;
+  }
+
   update(time: number, delta: number): void {
     // 多分頁外部清檔/他分頁推進即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
     // 載入期間不碰複本，pending 保留、回大廳自動生效；期間 saveGame
@@ -4665,22 +4695,7 @@ export class GameScene extends Phaser.Scene {
       && !this.keys.UP.isDown && !this.keys.W.isDown
       && !this.keys.DOWN.isDown && !this.keys.S.isDown
       && !this.transform.nameOverlayActive) { // 走動中 stage 翻轉 resync 會 loadMap 把玩家傳送回起點：等停下再套用，pending 保留 // 輪盤/SELECT/變身中 stage 翻轉會使 selected 改指他人、已變身型態與新 stage 不一致；攻擊/死亡序列/INTRO 倒數/TIME_UP/DEACTIVATE 中翻 stage 會 loadMap 重置位置但序列與 countdown 回呼未取消（死亡序列在起點續播、ready/go 與鎖定重疊）；pending 保留、閒置後自動 resync
-      const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
-      if (sess) {
-        const prevStage = this.stage;
-        this.completed = new Set(sess.completed);
-        this.score = sess.points;
-        this.displayScore = sess.points;
-        this.scoreTarget = sess.points;
-        this.scoreStart = sess.points;
-        this.scoreTicks = 0;
-        this.stage = sess.stage;
-        // stage 翻轉（外部清檔/他分頁推進）：終端機與串流標記須依新 stage
-        // 重建，否則 stage2 名單落地後 markerUpdate 查不到 openId/開舊英雄；
-        // 同 stage 一般 resync 不重建、不重置玩家位置
-        if (sess.stage !== prevStage) { this.buildTerminals(); this.loadMap('lobby'); }
-        else this.refreshLobbyCompositeVisuals();
-      }
+      this.applyLobbyResync();
     }
     // popup 判定在原版 update 入口（1_158.ls:303）：本 render 內開窗
     // （markerUpdate）不回頭閘掉 HUD/能量；入口旗標供 transform 兩域用
@@ -5536,6 +5551,7 @@ export class GameScene extends Phaser.Scene {
       e.bossSpinDur = 60 + 150 * (1 - e.hp / (e.maxHp ?? 1000));
       // queueAction 同幀 updateEnemies 即處理（1_69.ls），直接進 spinStart；
       // angry 已消耗不返還
+      e.setData('bossSpinSoundStarted', false);
       this.bossSetState(e, 'spinStart');
     } else if (inMelee) {
       e.setFlipX(dir < 0); // faceOpponent
@@ -5774,17 +5790,23 @@ export class GameScene extends Phaser.Scene {
       case 'spinStart': {
         // whirl 特效 START age5 生成（1_139.ls），blend80、Dir 每幀反轉
         // （1_377.ls）；跟隨 pos+(0,20)/posZ20（即畫面 y = boss y）
-        if (age === 5 && this.textures.exists('boss_spin_effect')
+        // age>=5 補建：圖遲到（watchdog 缺圖後 ensure 補齊）不整段 spin 無特效
+        if (age >= 5 && this.textures.exists('boss_spin_effect')
           && !e.getData('whirl')) {
           const whirl = this.add.image(e.x, e.y, 'boss_spin_effect')
             .setAlpha(0.8).setDepth(e.y + 20); // 地面 posY=e.y+20
           this.setFrameOrigin(whirl); // reg(106,131)/213x164
           this.trackEffect(whirl); // unloadLevel 一併銷毀，不留孤兒
           e.setData('whirl', whirl);
-          // Dir 初值=Boss Dir，update 首幀即反轉（1_377.ls）：朝右首幀 flip
-          e.setData('whirlFlip', !e.flipX);
+          // Dir 初值=Boss Dir，update 首幀即反轉（1_377.ls）：朝右首幀 flip；
+          // 遲到補建依 age 奇偶對齊相位（age5 首幀、之後每幀反轉）
+          e.setData('whirlFlip', (age - 5) % 2 === 0 ? !e.flipX : e.flipX);
+          e.setData('whirlBornAge', age);
         }
-        if (age === 6 && this.cache.audio.exists('boss_spin')) {
+        // age>=6 補播：音檔遲到不整段 spin 無 loop（旗標於進 spinStart 重置）
+        if (age >= 6 && !e.getData('bossSpinSoundStarted')
+          && this.cache.audio.exists('boss_spin')) {
+          e.setData('bossSpinSoundStarted', true);
           audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true); // member loop（1_139.ls spin 2-7 秒、wav 僅 0.4 秒）
         }
         // whirl 生成後每幀跟隨 pos+(0,20) 且 Dir 反轉，START 期間亦然（1_377.ls）
@@ -5792,7 +5814,7 @@ export class GameScene extends Phaser.Scene {
         if (whirl0?.active) {
           // 每幀 Dir=-Dir 連續交替（相位與 Boss 面向綁定、跨 START/SPIN 連續）；
           // depth 依地面 posY=e.y+20（pos+(0,20)/posZ20）
-          if (age > 5) e.setData('whirlFlip', !(e.getData('whirlFlip') as boolean));
+          if (age > 5 && age !== e.getData('whirlBornAge')) e.setData('whirlFlip', !(e.getData('whirlFlip') as boolean));
           whirl0.setPosition(e.x, e.y).setDepth(e.y + 20)
             .setFlipX(e.getData('whirlFlip') as boolean);
           this.setFrameOrigin(whirl0);
@@ -5801,6 +5823,19 @@ export class GameScene extends Phaser.Scene {
         break;
       }
       case 'spin': {
+        // 圖/音遲到跨過 spinStart 亦補建/補播（同 spinStart age>= 閘門）
+        if (!e.getData('whirl') && this.textures.exists('boss_spin_effect')) {
+          const w = this.add.image(e.x, e.y, 'boss_spin_effect')
+            .setAlpha(0.8).setDepth(e.y + 20);
+          this.setFrameOrigin(w);
+          this.trackEffect(w);
+          e.setData('whirl', w);
+          e.setData('whirlFlip', e.flipX); // 下方每幀反轉後首幀 !flipX
+        }
+        if (!e.getData('bossSpinSoundStarted') && this.cache.audio.exists('boss_spin')) {
+          e.setData('bossSpinSoundStarted', true);
+          audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true);
+        }
         const whirl = e.getData('whirl') as Phaser.GameObjects.Image | undefined;
         let vx = e.bossVelX ?? 0;
         let vy = e.bossVelY ?? 0;
