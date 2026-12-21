@@ -246,16 +246,19 @@ export class BootScene extends Phaser.Scene {
         this.load.off('loaderror');
         // loadComplete 會 clear list/inflight/queue：list 中尚未開始的
         // 檔案（stall 早發生時可達上千張）直接丟棄永不發請求。先快照
-        // list+inflight 供 Menu/Game 背景 re-queue（drainBootPending）；
-        // queue 是已下載處理中、會自行入 cache，不快照。inflight XHR
-        // 續跑抵達者 drain 時 prune，不重複下載
+        // list+inflight+queue 供 Menu/Game 背景 re-queue（drainBootPending）。
+        // queue 是已下載處理中、通常自行入 cache，但 process 失敗
+        // （decode error）/掛住者不在快照內即整場缺席——一併納入並給
+        // queuedAt=now 的 25 秒寬限，入 cache 者 drain 時 prune、
+        // 不重複下載，逾時未入 cache 才重 queue。inflight 同理 prune
         const sets = this.load as unknown as Record<string,
           Phaser.Structs.Set<Phaser.Loader.File>>;
-        for (const setName of ['list', 'inflight']) {
+        for (const setName of ['list', 'inflight', 'queue']) {
           for (const f of sets[setName].getArray()) {
             if (typeof f.url !== 'string') continue;
             bootPending.push({ type: f.type, key: f.key, url: f.url,
-              config: f.config, queuedAt: 0, failedAt: 0 });
+              config: f.config, queuedAt: setName === 'queue' ? now : 0,
+              failedAt: 0 });
           }
         }
         (this.load as unknown as { loadComplete(): void }).loadComplete();

@@ -59,9 +59,12 @@ const KEY = 'e.Jz18@$'; // class_SaveManager new（1_91.ls）
 // 空、不復活，A 清檔後的新進度也不被抹掉。單分頁 epoch 永遠相符，
 // 走原 union/max 路徑行為不變。
 const EPOCH_KEY = 'Ben10_BattleReady_epoch';
+const STAGE_KEY = 'Ben10_BattleReady_stage';
+const STAGE2_COMPLETED_KEY = 'Ben10_BattleReady_stage2completed';
 let baselineEpoch: string | null = null; // lastSubmitted 所屬 epoch
 let lastSubmitted: { completed: Set<string>; points: number } | null = null;
 let externalClearPending = false;
+let externalProgressPending = false; // 他分頁推進（非清檔）：複本回同步待辦
 let lastEpochCheck = 0;
 function readEpoch(): string {
   try {
@@ -82,11 +85,18 @@ if (typeof window !== 'undefined') {
     if (e.key === EPOCH_KEY && e.newValue !== baselineEpoch) externalClearPending = true;
     // 主檔 removal 輔助訊號：bumpEpoch quota 失敗（epoch 未曾建立+
     // 餘裕不足）時 epoch 不變、他分頁無從察覺清檔；全專案只有
-    // clearSave remove 主檔、無誤報。不可監聽主檔一般寫入：正常
-    // save 與新分頁全零 save 與清檔全零不可區分，誤設 pending 會
-    // 使大廳 resync 丟棄已提交進度（比原漏洞嚴重）
+    // clearSave remove 主檔、無誤報
     if ((e.key === FILE_NAME && e.newValue === null) || e.key === null) {
       externalClearPending = true;
+    }
+    // 他分頁推進：主檔一般寫入/stage2/extra 寫入只設 progress 旗標。
+    // resync 走 union+未提交 delta（非整包取代），新分頁全零 save
+    // 誤觸也無害；清檔全零寫入同理，clear 旗標優先、stage 取磁碟，
+    // progress 隨 loadSessionFromDisk 一併清除、不復活
+    if ((e.key === FILE_NAME && e.newValue !== null)
+      || (e.key === STAGE_KEY && e.newValue === '2')
+      || (e.key === STAGE2_COMPLETED_KEY && e.newValue !== null)) {
+      externalProgressPending = true;
     }
   });
 }
@@ -189,7 +199,12 @@ export function saveGame(
         mergedPoints = (disk?.points ?? 0) + Math.max(0, points - base.points);
       } else if (disk) {
         merged = new Set([...completed, ...disk.completed]);
-        mergedPoints = Math.max(points, disk.points);
+        // points 改 delta 公式（同清檔路徑）：兩分頁同起點各得分，
+        // max 會吞掉一份增量；磁碟值+本複本未提交增量不重複計。
+        // baseline 缺席（未經 session 載入）退回 max 保底不遺失
+        mergedPoints = lastSubmitted
+          ? disk.points + Math.max(0, points - lastSubmitted.points)
+          : Math.max(points, disk.points);
       }
     }
     const props = SAVE_HERO_IDS
@@ -269,12 +284,12 @@ export function clearSave(): void {
   // 磁碟並把 baselineEpoch 設為第一次 bump 的 epoch，第二次 bump 使其
   // 作廢、下次 save/resync 重走 delta，不整包復活（resetSession 讀新值）
   externalClearPending = false; // 同分頁清檔 baseline 已重置，不誤觸 delta
+  externalProgressPending = false;
   resetSession(); // session 同步清零不靠呼叫端自覺（漏補經 syncSession 復活）
 }
 
-// ---- 續作第二階段 stage 存檔（原版無此欄位，另存 key 不動原版格式）----
-const STAGE_KEY = 'Ben10_BattleReady_stage';
-const STAGE2_COMPLETED_KEY = 'Ben10_BattleReady_stage2completed';
+// ---- 續作第二階段 stage 存檔（原版無此欄位，另存 key 不動原版格式；
+// key 常數定義於檔頭多分頁區塊，storage listener 需引用）----
 export function saveStage(stage: 1 | 2): boolean {
   // 外部清檔後舊複本的 stage=2 轉換一律不寫回：唯一呼叫點是 Boss 勝
   // 轉換，pending/epoch mismatch 當下呼叫者必為舊血統複本，合法新
@@ -347,6 +362,7 @@ function loadSessionFromDisk(firstPlay: boolean): SessionState {
     lastSubmitted = { completed: new Set(completed), points: loaded.points };
     baselineEpoch = readEpoch();
     externalClearPending = false;
+    externalProgressPending = false;
     return loaded;
 }
 export function getSession(): SessionState {
@@ -357,6 +373,9 @@ export function getSession(): SessionState {
     // 外部分頁清過檔：session 複本已失效，重載磁碟（唯一呼叫點
     // GameScene.create，新複本由此開始）
     session = loadSessionFromDisk(session.firstPlay);
+  } else if (externalProgressPending) {
+    // 他分頁推進：磁碟現值+本複本未提交 delta，stage 取 max
+    session = resyncSession(session.completed, session.points, 'progress', session.stage);
   }
   return session;
 }
@@ -366,17 +385,27 @@ export function getSession(): SessionState {
  * epoch 重讀以 1 秒節流（補 storage 事件漏接，熱路徑不每幀讀 storage）。
  */
 export function resyncAfterExternalClear(
-  completed: ReadonlySet<string>, points: number,
+  completed: ReadonlySet<string>, points: number, localStage: 1 | 2 = 1,
 ): SessionState | null {
-  if (!externalClearPending) {
+  if (externalClearPending) return resyncSession(completed, points, 'clear', localStage);
+  if (!externalProgressPending) {
     const now = Date.now();
     if (now - lastEpochCheck < 1000) return null;
     lastEpochCheck = now;
     if (baselineEpoch === null || readEpoch() === baselineEpoch) return null;
+    return resyncSession(completed, points, 'clear', localStage);
   }
-  return resyncSession(completed, points);
+  // progress 旗標在但 epoch 已變（清檔事件序中途）：clear 優先，
+  // stage 取磁碟，勿以 max 保留舊 stage2
+  if (baselineEpoch !== null && readEpoch() !== baselineEpoch) {
+    return resyncSession(completed, points, 'clear', localStage);
+  }
+  return resyncSession(completed, points, 'progress', localStage);
 }
-function resyncSession(completed: ReadonlySet<string>, points: number): SessionState {
+function resyncSession(
+  completed: ReadonlySet<string>, points: number,
+  mode: 'clear' | 'progress' = 'clear', localStage: 1 | 2 = 1,
+): SessionState {
   const base = lastSubmitted ?? { completed: new Set(completed), points };
   const deltaIds = [...completed].filter((id) => !base.completed.has(id));
   const deltaPoints = Math.max(0, points - base.points);
@@ -388,15 +417,22 @@ function resyncSession(completed: ReadonlySet<string>, points: number): SessionS
   if (SAVE_HERO_IDS.every((id) => merged.has(id))) {
     for (const id of sanitizeStage2Extra(deltaIds)) merged.add(id);
   }
+  // stage：清檔取磁碟值；推進取 max（本地 stage2 因 saveStage quota
+  // 失敗未寫入磁碟時，不被磁碟 stage1 拉回）。stage2 須十位全滿，
+  // merged 為磁碟∪delta 超集、合法 stage2 必全滿，守衛防異常組合
+  let stage: 1 | 2 = mode === 'progress'
+    ? (Math.max(disk.stage, localStage) as 1 | 2) : disk.stage;
+  if (stage === 2 && !SAVE_HERO_IDS.every((id) => merged.has(id))) stage = 1;
   session = {
     completed: merged,
     points: disk.points + deltaPoints,
-    stage: disk.stage,
+    stage,
     firstPlay: disk.firstPlay,
   };
   lastSubmitted = { completed: new Set(merged), points: session.points };
   baselineEpoch = readEpoch();
   externalClearPending = false;
+  externalProgressPending = false;
   return session;
 }
 /** GameScene shutdown 時把 session 權威值寫回（不重讀存檔） */
@@ -405,7 +441,12 @@ export function syncSession(completed: ReadonlySet<string>, points: number, stag
     || (baselineEpoch !== null && readEpoch() !== baselineEpoch))) {
     // 外部清檔過：不可把舊複本整包寫回 session（下次 save 復活），
     // 改磁碟現值 + delta；stage 取磁碟值
-    resyncSession(completed, points);
+    resyncSession(completed, points, 'clear', stage);
+    return;
+  }
+  if (externalProgressPending) {
+    // 他分頁推進：shutdown 不可把舊複本寫回 session 蓋掉新進度
+    resyncSession(completed, points, 'progress', stage);
     return;
   }
   const s = getSession();
@@ -422,4 +463,5 @@ export function resetSession(): void {
   lastSubmitted = { completed: new Set(), points: 0 };
   baselineEpoch = readEpoch();
   externalClearPending = false;
+  externalProgressPending = false;
 }

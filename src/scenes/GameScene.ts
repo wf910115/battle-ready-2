@@ -2567,6 +2567,7 @@ export class GameScene extends Phaser.Scene {
     ];
     booms.forEach(([age, ox, posZ, sfx]) => {
       this.fxAfter(age - 1, () => { // age N 距 age1 為 N-1 幀
+        if (seq !== this.stateSeq) return; // 已換關/結算：勿在新場景爆
         this.playExplosion('bigRobot', x + ox * dir, y, posZ, dir < 0);
         if (sfx && this.cache.audio.exists('b10_explosion3')) {
           audioMgr(this).playSound('b10_explosion3', (0.4) * 100, PRI.LOW);
@@ -2575,10 +2576,11 @@ export class GameScene extends Phaser.Scene {
     });
     for (let age = 61; age <= 69; age++) {
       this.fxAfter(age - 1, () => {
-        if (e.active) e.setAlpha((100 - (age - 60) * 10) / 100); // blend 90..10
+        if (e.active && seq === this.stateSeq) e.setAlpha((100 - (age - 60) * 10) / 100); // blend 90..10
       });
     }
     this.fxAfter(69, () => { // dead age70
+      if (seq !== this.stateSeq) return; // 已換關/結算：勿誤觸 onBossDefeated
       e.destroy();
       if (this.bossRef === e) this.bossRef = null; // unloadLevel 清 boss（1_158.ls:1208）
       this.onBossDefeated(); // game.bossDead() -> GAMESTATE_WIN_GAME
@@ -4265,7 +4267,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
-    // 多分頁外部清檔即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
+    // 多分頁外部清檔/他分頁推進即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
     // 載入期間不碰複本，pending 保留、回大廳自動生效；期間 saveGame
     // 已由 SaveManager delta 模式保護）。同 stage 不 buildTerminals/loadMap，
     // 改 refreshLobbyCompositeVisuals 就地刷新 check/Boss 門/終端機 tint；
@@ -4276,7 +4278,7 @@ export class GameScene extends Phaser.Scene {
       && !this.transform.busy && !this.transform.transformed && !this.player.form
       && !this.player.busy && !this.pendingPlayerAction && !this.inputLocked()
       && !this.transform.nameOverlayActive) { // 輪盤/SELECT/變身中 stage 翻轉會使 selected 改指他人、已變身型態與新 stage 不一致；攻擊/死亡序列/INTRO 倒數/TIME_UP/DEACTIVATE 中翻 stage 會 loadMap 重置位置但序列與 countdown 回呼未取消（死亡序列在起點續播、ready/go 與鎖定重疊）；pending 保留、閒置後自動 resync
-      const sess = resyncAfterExternalClear(this.completed, this.score);
+      const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
       if (sess) {
         const prevStage = this.stage;
         this.completed = new Set(sess.completed);
