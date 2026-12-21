@@ -42,6 +42,7 @@ export class MenuScene extends Phaser.Scene {
   private versionShown = false; // sprite(4).visible（1_99.ls load/unload/toggle）
   private introFlashLoadAt = 0; // intro_anim lazy 重載開始時刻（0=未載入中；跨 create 保留）
   private introFallback: Phaser.GameObjects.Image | null = null; // 目前 INTRO 靜圖 fallback（離頁再回時 onLate 用最新者）
+  private introLateCleanup: (() => void) | null = null; // intro addtexture once 上一 attempt 清理（離場失敗無通知防孤兒累積）
   private introFlashShownGen = -1; // 本世代 INTRO 動畫已顯示（onLate/recheck 互斥，防雙播疊加）
   private introMusicWanted = false; // music_intro 缺檔待補播（Boot stall 丟棄/遲到）
   private introMusicLoadAt = 0; private introMusicFailedAt = 0;
@@ -315,6 +316,7 @@ export class MenuScene extends Phaser.Scene {
       && performance.now() - this.introFlashLoadAt <= 25000) return;
     this.introFlashLoadAt = performance.now();
     const onLate = (): void => {
+      this.introLateCleanup = null;
       this.load.off('loaderror', onErr);
       this.introFlashLoadAt = 0;
       const fb = this.introFallback?.active ? this.introFallback : fallback;
@@ -335,10 +337,13 @@ export class MenuScene extends Phaser.Scene {
       if (file.key !== 'flash-intro_anim') return;
       this.load.off('loaderror', onErr);
       this.textures.off('addtexture-flash-intro_anim', onLate);
+      this.introLateCleanup = null;
       this.introFlashLoadAt = 0;
       console.warn('[MenuScene] Flash intro_anim 載入失敗，已略過並使用 fallback');
     };
     this.load.on('loaderror', onErr);
+    this.introLateCleanup?.(); // off 上一 attempt 殘留 once（新 listener 同事件接遲到）
+    this.introLateCleanup = () => this.textures.off('addtexture-flash-intro_anim', onLate);
     this.textures.once('addtexture-flash-intro_anim', onLate);
     evictLoaderFile(this.load, 'spritesheet', 'flash-intro_anim');
     this.load.spritesheet('flash-intro_anim', 'assets/flash/intro_anim.webp',

@@ -60,6 +60,47 @@ const bgmFailedAt = new Map<string, number>(); // 失敗冷卻：25 秒內不重
 const WORLD_W = 1600;
 const WORLD_H = 1200;
 
+// 物件影格動畫（能量球/相撲卡/出口燈/泡泡）以 fxFrame 手動切幀，
+// 不用 Phaser anims 牆鐘驅動：與 fxQueue 同凍結條件、相位錨定
+// fxFrame 不漂移（原版 updateObjects 每幀推進，1_158.ls）。幀序
+// 照原版腳本/filmLoop；缺幀於套用當下以 fallback 佔幀保時序，
+// 遲到圖入 cache 後下一 fx 步自動換真幀（不需重建 anim）
+type FxAnimKind = 'energy-orb' | 'sumo-card' | 'finish-lights' | 'underwater-bubbles';
+const FX_ANIM_SEQS: Record<FxAnimKind, string[]> = {
+  // 1_259.ls：[1,1,1,1,2,2,2,3,3,3,4,4,4,5,5,5,5,4,4,4,3,3,3,2,2,2]（26 幀）
+  'energy-orb': [1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2]
+    .map((i) => `energy_0${i}`),
+  // class_PickupItem_SumoCard 1_258.ls：card_01 x97、02~05 各 x2（105 幀）
+  'sumo-card': [...Array(97).fill(1), 2, 2, 3, 3, 4, 4, 5, 5].map((i) => `obj-card_0${i}`),
+  // anim_finish_lights filmLoop（18f）：4(6f)->3(2f)->2(2f)->1(4f)->2(2f)->3(2f)
+  'finish-lights': [4, 4, 4, 4, 4, 4, 3, 3, 2, 2, 1, 1, 1, 1, 2, 2, 3, 3]
+    .map((i) => `obj-finish_light_${i}`),
+  // class_UnderwaterBubbles 1_134.ls：bubble_01~17 + 84 空幀 = 101 幀
+  'underwater-bubbles': [
+    ...Array.from({ length: 17 }, (_, i) => `obj-bubble_${String(i + 1).padStart(2, '0')}`),
+    ...Array.from({ length: 84 }, () => 'blank-1px'),
+  ],
+};
+const FX_ANIM_FALLBACK: Record<FxAnimKind, string> = {
+  'energy-orb': 'energy_01',
+  'sumo-card': 'obj-card_01',
+  'finish-lights': 'obj-finish_light_1',
+  'underwater-bubbles': 'blank-1px', // 缺幀以空幀佔幀保 101 幀時序/reg
+};
+// 泡泡逐幀 reg origin（game cast Members.csv reg/圖尺寸）：泡泡自 pos
+// 往上浮升，後段幀 regY 至 156，中心 origin 會低約 90~130px（1_134/1_62.ls）
+const BUBBLE_REG: Record<string, [number, number]> = {
+  'obj-bubble_01': [19 / 8, 13 / 8], 'obj-bubble_02': [11 / 8, 21 / 8],
+  'obj-bubble_03': [10 / 14, 30 / 30], 'obj-bubble_04': [14 / 16, 42 / 35],
+  'obj-bubble_05': [17 / 16, 51 / 38], 'obj-bubble_06': [9 / 18, 71 / 45],
+  'obj-bubble_07': [12 / 16, 79 / 45], 'obj-bubble_08': [16 / 15, 85 / 46],
+  'obj-bubble_09': [20 / 25, 96 / 51], 'obj-bubble_10': [21 / 32, 106 / 54],
+  'obj-bubble_11': [14 / 24, 115 / 53], 'obj-bubble_12': [6 / 15, 125 / 53],
+  'obj-bubble_13': [12 / 25, 138 / 59], 'obj-bubble_14': [6 / 24, 151 / 61],
+  'obj-bubble_15': [1 / 23, 156 / 54], 'obj-bubble_16': [4 / 5, 125 / 5],
+  'obj-bubble_17': [11 / 19, 133 / 19],
+};
+
 interface Enemy extends Phaser.Physics.Arcade.Sprite {
   hp: number;
   maxHp?: number;
@@ -397,6 +438,10 @@ export class GameScene extends Phaser.Scene {
   // 孤兒、日後成功重複 onPopupFlashReady；新 attempt 註冊前 off 舊的
   // 無損（新 listener 掛同一事件，遲到抵達照樣接得到，第109輪）
   private flashPopupLateCleanup = new Map<string, () => void>();
+  // ensureModeAMap/ensureFlashSheet addtexture once 上一 attempt 清理
+  // （key -> off）：載入中離場 shutdown 清 loaderror、失敗無通知，
+  // once 永久掛全域 TextureManager；新 attempt 註冊前 off 舊的無損
+  private lateAddCleanup = new Map<string, () => void>();
   private popupFlashFallback: Phaser.GameObjects.Image | null = null;
   private popupFlashShown = false;
   private popupInfoBuilder: (() => void) | null = null; // 彈窗靜圖遲到補建（冪等，只補缺件）
@@ -517,6 +562,9 @@ export class GameScene extends Phaser.Scene {
   private fxFrame = 0;
   private fxClock = 0;
   private fxQueue: { at: number; fn: () => void }[] = [];
+  // fxFrame 手動切幀物件登記（能量球/相撲卡/出口燈/泡泡）：updateFxQueue
+  // 每 fx 步依 fxFrame 套幀；銷毀者於套幀時 prune
+  private fxAnimObjs = new Set<Phaser.GameObjects.Image>();
   /** 目前畫面是否為 SCREEN_WIN：nextScreen（1_100.ls）不淡出 music_intro，
    * 之後 Intro load 因 isPlaying 不重播、音樂跨畫面連續（1_96.ls） */
   private screenIsWin = false;
@@ -580,13 +628,20 @@ export class GameScene extends Phaser.Scene {
     const f = mapFailedAt.get(key);
     if (f !== undefined && performance.now() - f <= FLASH_STALL_MS) return;
     mapInFlight.set(key, performance.now());
-    const onAdd = (): void => { mapInFlight.delete(key); };
+    const onAdd = (): void => {
+      mapInFlight.delete(key);
+      this.lateAddCleanup.delete(key);
+    };
+    this.lateAddCleanup.get(key)?.(); // off 上一 attempt 殘留 once
+    this.lateAddCleanup.set(key,
+      () => this.textures.off(`addtexture-${key}`, onAdd));
     this.textures.once(`addtexture-${key}`, onAdd);
     const onComplete = (): void => { this.load.off('loaderror', onErr); };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
       this.textures.off(`addtexture-${key}`, onAdd);
+      this.lateAddCleanup.delete(key);
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
       this.load.off(`filecomplete-image-${key}`, onComplete);
       mapInFlight.delete(key);
@@ -608,13 +663,20 @@ export class GameScene extends Phaser.Scene {
     // 離場期間完成時 loader complete 已被 shutdown 清掉，靠全域
     // TextureManager addtexture 清 in-flight 記錄；失敗時移除永不
     // 觸發的 addtexture once，冷卻重試不累積 listener
-    const onAdd = (): void => { flashInFlight.delete(key); };
+    const onAdd = (): void => {
+      flashInFlight.delete(key);
+      this.lateAddCleanup.delete(key);
+    };
+    this.lateAddCleanup.get(key)?.(); // off 上一 attempt 殘留 once
+    this.lateAddCleanup.set(key,
+      () => this.textures.off(`addtexture-${key}`, onAdd));
     this.textures.once(`addtexture-${key}`, onAdd);
     const onComplete = (): void => { this.load.off('loaderror', onErr); };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
       this.textures.off(`addtexture-${key}`, onAdd);
+      this.lateAddCleanup.delete(key);
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
       this.load.off(`filecomplete-spritesheet-${key}`, onComplete);
       flashInFlight.delete(key);
@@ -671,6 +733,7 @@ export class GameScene extends Phaser.Scene {
     this.changeLevelPhase = false;
     this.pendingPlayerAction = null;
     this.fxQueue = [];
+    this.fxAnimObjs.clear();
     this.tilePoolBg = []; this.tilePoolEdge = []; this.tileLayers = [];
     this.shadows = []; this.npcs = []; this.effectObjs = []; this.levelObjects = [];
     this.streamItems = []; this.streamState.clear(); this.streamObjs.clear();
@@ -999,14 +1062,17 @@ export class GameScene extends Phaser.Scene {
     // 主大廳不放敵人：敵人只在任務與 Boss 戰出現
 
     this.buildTopHud();
-    this.ensurePickupAnims();
+    this.ensureBlankTexture();
     // Boot watchdog 遲到圖入 cache：tile 池同 origin 不重排會維持 fallback/
-    // 隱藏直到鏡頭跨格、降級/未建 anim 整場不恢復。遲到圖到達時失效
-    // tile origin 並重建 anim（播放中的舊 anim 物件續播至重生、新生成用新版）
+    // 隱藏直到鏡頭跨格。遲到圖到達時失效 tile origin；fx 切幀物件
+    // 當幀幀圖若剛抵達立即重套（凍結期 fxFrame 不推進亦即時換真幀）
     const onLateTexture = (key: string) => {
-      if (key === 'blank-1px') return; // ensurePickupAnims 內 generateTexture 防遞迴
+      if (key === 'blank-1px') return; // ensureBlankTexture 內 generateTexture 防遞迴
       this.tileOriginX = -999; this.tileOriginY = -999;
-      this.ensurePickupAnims();
+      if (key.startsWith('energy_') || key.startsWith('obj-card_')
+        || key.startsWith('obj-finish_light_') || key.startsWith('obj-bubble_')) {
+        for (const o of this.fxAnimObjs) if (o.active) this.applyFxAnimFrame(o);
+      }
       // 以下皆 spawn/建置當下 exists 判定、遲到不補刷的常駐物件：
       // 血條格只在 bucket 改變時重繪，遲到圖到達強制重繪（-999 必不等）
       if (key === 'omn_healthbar_on' || key === 'omn_healthbar_off'
@@ -1178,78 +1244,53 @@ export class GameScene extends Phaser.Scene {
     sess.firstPlay = false; // firstPlay 用後清零（1_158.ls:336-338）
   }
 
-  /** 能量球/相撲卡/出口燈/泡泡 anim 建立（create 與遲到圖到達時共用） */
-  private ensurePickupAnims(): void {
-    this.rebuildDegradedAnims();
-    // 能量球影格動畫（1_259.ls：[1,1,1,1,2,2,2,3,3,3,4,4,4,5,5,5,5,4,4,4,3,3,3,2,2,2] 每幀推進）
-    if (this.textures.exists('energy_01') && !this.anims.exists('energy-orb')) {
-      const seq = [1,1,1,1,2,2,2,3,3,3,4,4,4,5,5,5,5,4,4,4,3,3,3,2,2,2];
-      this.anims.create({
-        key: 'energy-orb',
-        frames: seq.map((i) => ({ key: this.textures.exists(`energy_0${i}`) ? `energy_0${i}` : 'energy_01' })), // 缺幀以首幀佔幀保時序、不露 __MISSING
-        frameRate: 30, // tempo 30fps
-        repeat: -1,
-      });
-    }
-    // 相撲卡影格（class_PickupItem_SumoCard 1_258.ls：card_01 x97、02~05 各 x2，每幀推進）
-    if (this.textures.exists('obj-card_01') && !this.anims.exists('sumo-card')) {
-      const seq = [...Array(97).fill(1), 2, 2, 3, 3, 4, 4, 5, 5];
-      this.anims.create({
-        key: 'sumo-card',
-        frames: seq.map((i) => ({ key: this.textures.exists(`obj-card_0${i}`) ? `obj-card_0${i}` : 'obj-card_01' })),
-        frameRate: 30,
-        repeat: -1,
-      });
-    }
-    // 出口燈 anim_finish_lights filmLoop（18f 循環，filmloop-frames.md）：
-    // 四角小燈同步 4(6f)->3(2f)->2(2f)->1(4f)->2(2f)->3(2f)
-    if (this.textures.exists('obj-finish_light_1') && !this.anims.exists('finish-lights')) {
-      const seq = [4,4,4,4,4,4, 3,3, 2,2, 1,1,1,1, 2,2, 3,3];
-      this.anims.create({
-        key: 'finish-lights',
-        frames: seq.map((i) => ({ key: this.textures.exists(`obj-finish_light_${i}`) ? `obj-finish_light_${i}` : 'obj-finish_light_1' })),
-        frameRate: 30,
-        repeat: -1,
-      });
-    }
-    // 水下泡泡（class_UnderwaterBubbles 1_134.ls）：bubble_01~17 + 84 空幀 = 101 幀
-    // Looped 循環（每幀推進），起始幀 random(vis.count)；空幀以 1px 透明圖呈現。
-    if (this.textures.exists('obj-bubble_01') && !this.anims.exists('underwater-bubbles')) {
-      if (!this.textures.exists('blank-1px')) {
-        const g = this.make.graphics({ x: 0, y: 0 }, false);
-        g.fillStyle(0xffffff, 0).fillRect(0, 0, 1, 1);
-        g.generateTexture('blank-1px', 1, 1);
-        g.destroy();
-      }
-      const frames = [
-        // 缺幀以 blank-1px 佔幀保 101 幀時序（filter 壓縮會使循環變短/reg 錯位）
-        ...Array.from({ length: 17 }, (_, i) => {
-          const k = `obj-bubble_${String(i + 1).padStart(2, '0')}`;
-          return { key: this.textures.exists(k) ? k : 'blank-1px' };
-        }),
-        ...Array.from({ length: 84 }, () => ({ key: 'blank-1px' })),
-      ];
-      this.anims.create({ key: 'underwater-bubbles', frames, frameRate: 30, repeat: -1 });
+  /** 泡泡空幀 1px 透明圖（create 時生成；遲到圖防遞迴見 onLateTexture） */
+  private ensureBlankTexture(): void {
+    if (this.textures.exists('blank-1px')) return;
+    const g = this.make.graphics({ x: 0, y: 0 }, false);
+    g.fillStyle(0xffffff, 0).fillRect(0, 0, 1, 1);
+    g.generateTexture('blank-1px', 1, 1);
+    g.destroy();
+  }
+
+  /** 物件影格動畫啟動（fxFrame 手動切幀）：startFrame 為起始幀序，
+   *  相位錨 animFx0 = fxFrame - startFrame；pendingSpawn 者 reveal
+   *  時重錨（生成幀不 update，見 updateFxQueue pendingReveal） */
+  private startFxAnim(
+    obj: Phaser.GameObjects.Image, kind: FxAnimKind, startFrame = 0,
+  ): void {
+    obj.setData('animKind', kind);
+    obj.setData('animStart', startFrame);
+    obj.setData('animFx0', this.fxFrame - startFrame);
+    this.fxAnimObjs.add(obj);
+    this.applyFxAnimFrame(obj);
+  }
+
+  /** 依目前 fxFrame 套用物件當幀圖：缺幀以 fallback 佔幀保時序、
+   *  不露 __MISSING；setTexture 不動 Arcade body（同原 anim play） */
+  private applyFxAnimFrame(obj: Phaser.GameObjects.Image): void {
+    const kind = obj.getData('animKind') as FxAnimKind | undefined;
+    if (!kind) return;
+    const seq = FX_ANIM_SEQS[kind];
+    const age = this.fxFrame - ((obj.getData('animFx0') as number) ?? this.fxFrame);
+    const idx = ((age % seq.length) + seq.length) % seq.length;
+    let want = seq[idx];
+    if (!this.textures.exists(want)) want = FX_ANIM_FALLBACK[kind];
+    if (!this.textures.exists(want)) return; // fallback 亦缺：維持現圖不崩潰
+    if (obj.texture.key !== want) obj.setTexture(want);
+    if (kind === 'underwater-bubbles') {
+      const reg = BUBBLE_REG[obj.texture.key];
+      if (reg) obj.setOrigin(reg[0], reg[1]); // 空幀無 reg、維持前幀 origin
     }
   }
 
-  /** Boot watchdog 遲到圖：anim 首次 create 以缺幀替代建立後，
-   * AnimationManager 全域跨場景不重置、exists 守衛永不重建，遲到幀
-   * 入 cache 後仍永久缺幀。create 時（生成物件前、無播放中引用）
-   * 偵測降級 anim 且所需 texture 已齊全 → remove 讓下方重建 */
-  private rebuildDegradedAnims(): void {
-    const specs: [string, string[]][] = [
-      ['energy-orb', [1, 2, 3, 4, 5].map((i) => `energy_0${i}`)],
-      ['sumo-card', [1, 2, 3, 4, 5].map((i) => `obj-card_0${i}`)],
-      ['finish-lights', [1, 2, 3, 4].map((i) => `obj-finish_light_${i}`)],
-      ['underwater-bubbles',
-        Array.from({ length: 17 }, (_, i) => `obj-bubble_${String(i + 1).padStart(2, '0')}`)],
-    ];
-    for (const [key, needed] of specs) {
-      if (!this.anims.exists(key)) continue;
-      if (!needed.every((k) => this.textures.exists(k))) continue;
-      const have = new Set(this.anims.get(key).frames.map((f) => f.textureKey));
-      if (needed.some((k) => !have.has(k))) this.anims.remove(key);
+  /** 每 fx 步套幀（updateFxQueue 推進後呼叫）：凍結期 fxFrame 不
+   *  推進自然停格，與 fxQueue 同條件（1_158.ls updateObjects 守衛） */
+  private updateFxAnims(): void {
+    for (const o of this.fxAnimObjs) {
+      if (!o.active) { this.fxAnimObjs.delete(o); continue; }
+      if (o.getData('pendingSpawn')) continue; // reveal 重錨後才推進
+      this.applyFxAnimFrame(o);
     }
   }
 
@@ -1552,8 +1593,12 @@ export class GameScene extends Phaser.Scene {
             o.setData('pendingSpawn', false);
             // broken 重生且 after 缺圖者須保持隱藏，reveal 不可覆寫
             o.setVisible(!o.getData('keepHidden'));
-            const sp = o as Phaser.GameObjects.Sprite;
-            if (sp.anims?.isPaused) sp.anims.resume();
+            // fx 切幀重錨：生成幀不 update，reveal 幀為動畫起點
+            if (o.getData('animKind')) {
+              o.setData('animFx0',
+                this.fxFrame - ((o.getData('animStart') as number) ?? 0));
+              this.applyFxAnimFrame(o);
+            }
             return false;
           }
           return true;
@@ -1563,6 +1608,7 @@ export class GameScene extends Phaser.Scene {
       this.fxQueue = this.fxQueue.filter((q) => q.at > this.fxFrame);
       due.forEach((q) => q.fn());
     }
+    this.updateFxAnims(); // 物件影格與 fxFrame 同步切幀（牆鐘 anim 已移除）
   }
 
   /** 訊息橫幅銷毀（HUD 隨 Game 銷毀，1_158.ls:207,425-432）：不殘留到下一關/畫面 */
@@ -2031,8 +2077,7 @@ export class GameScene extends Phaser.Scene {
   private hidePendingSpawn(obj: Phaser.GameObjects.Image): void {
     obj.setVisible(false).setData('pendingSpawn', true)
       .setData('spawnFx', this.fxFrame);
-    // 生成幀不 update：Phaser anim（sumo/能量球/泡泡）先 pause，reveal 時 resume
-    (obj as Phaser.GameObjects.Sprite).anims?.pause();
+    // 生成幀不 update：fx 切幀物件 reveal 時重錨相位（updateFxQueue）
     this.pendingReveal.push(obj);
   }
 
@@ -2482,7 +2527,7 @@ export class GameScene extends Phaser.Scene {
       const oy = y - TILE_SIZE / 2; // 原版於 me.pos（basePos 中心）生成（1_242.ls）
       const orb = this.healOrbs.create(x, oy, key) as Phaser.Physics.Arcade.Sprite;
       orb.setOrigin(0.5, 0.5).setDepth(oy);
-      if (key === 'energy_01' && this.anims.exists('energy-orb')) orb.play('energy-orb');
+      if (key === 'energy_01') this.startFxAnim(orb, 'energy-orb');
       this.setupPickup(orb as unknown as Phaser.Physics.Arcade.Image, x, oy, true); // launch()
       orb.setData('objSeq', this.objSeqCounter++); // addObject append 尾（1_158.ls）
       orb.setData('latePickup', 'energy'); // 占位遲到換圖登記
@@ -4534,24 +4579,7 @@ export class GameScene extends Phaser.Scene {
       // epsilon 會多擋一幀（連發間隔變 durF+2）；合法最小正值為 F=33.3ms
       if (this.skillCd < 1) this.skillCd = 0;
     }
-    this.updateFxQueue(delta); // effects/objects/action age 排程凍結守衛
-    // Phaser anim（sumo 卡/能量球/泡泡/finish-lights）與 fxQueue 同凍結條件（1_158.ls
-    // updateObjects 守衛）：凍結 pause、解除 resume
-    {
-      const animFreeze = this.worldFrozen || !!this.popupAlien || !!this.screenWait
-        || this.transform.wheelHeld;
-      const sprites = [
-        ...this.collectibles.getChildren(), ...this.healOrbs.getChildren(),
-        ...this.streamObjs.values(),
-        // finish-lights 四角小燈在 streamGroups（靜圖無 currentAnim 自動跳過）
-        ...[...this.streamGroups.values()].flat(),
-      ] as Phaser.GameObjects.Sprite[];
-      for (const sp of sprites) {
-        if (!sp.active || !sp.anims?.currentAnim) continue;
-        if (animFreeze && sp.anims.isPlaying) sp.anims.pause();
-        else if (!animFreeze && sp.anims.isPaused) sp.anims.resume();
-      }
-    }
+    this.updateFxQueue(delta); // effects/objects/action age 排程凍結守衛（fx 切幀同條件）
     // transform 拆兩域：玩家域（抖動/變身序列）在移動後、updateState 前；
     // HUD 域（錶盤/綠光/能量）在 collisions 後（見下方），照原版順序
 
@@ -5738,6 +5766,7 @@ export class GameScene extends Phaser.Scene {
     [...this.effectObjs].forEach((o) => o.destroy()); // 複本迭代：destroy 回呼 splice 自己，邊迭代邊刪會跳過半數成孤兒 // unloadLevel 銷毀全部 effects
     this.effectObjs = [];
     this.fxQueue = []; // 舊關 effects/objects 排程一併取消
+    this.fxAnimObjs.clear(); // 舊關切幀物件一併除名（凍結期不殘留待 prune）
     this.pendingReveal = []; this.pendingDestroy.clear();
     this.exitPos = null;
     this.physics.world.setBounds(0, 0, WORLD_W, WORLD_H);
@@ -5910,6 +5939,7 @@ export class GameScene extends Phaser.Scene {
     [...this.effectObjs].forEach((o) => o.destroy()); // 複本迭代：destroy 回呼 splice 自己，邊迭代邊刪會跳過半數成孤兒 // unloadLevel 銷毀全部 effects
     this.effectObjs = [];
     this.fxQueue = []; // 舊關 effects/objects 排程一併取消
+    this.fxAnimObjs.clear(); // 舊關切幀物件一併除名（凍結期不殘留待 prune）
     this.pendingReveal = []; this.pendingDestroy.clear();
     this.exitPos = null;
     this.tileOriginX = -999;
@@ -6125,9 +6155,9 @@ export class GameScene extends Phaser.Scene {
    * 占位物件遲到換圖（Boot watchdog）：生成當下缺圖以占位圖生成者，
    * 真圖入 cache 後就地換圖，玩家停在 spawnRect 內不必走出再回來
    * despawn/respawn。種類由生成時 latePickup 登記（texture 無法反推
-   * 相撲卡/能量球）；可破壞物由 b.def 推導。降級 anim（缺幀以首幀
-   * 佔幀）已由 ensurePickupAnims 重建，播放中 sprite 引用舊 anim
-   * 物件須重播才換新版（保相位：age = fxFrame - pickupFx0）
+   * 相撲卡/能量球）；可破壞物由 b.def 推導。fx 切幀保相位：
+   * 已啟動者 animFx0 不動、重套當幀即換真圖；占位生成未啟動者
+   * 以 age = fxFrame - pickupFx0 為起始幀序啟動
    */
   private repairLateStreamPlaceholders(key: string): void {
     const relevant = key.startsWith('obj-card_') || key === 'badge'
@@ -6135,12 +6165,10 @@ export class GameScene extends Phaser.Scene {
       || key === 'core-barrel' || key === 'core-crate'
       || key.startsWith('obj-bubble_') || key.startsWith('obj-');
     if (!relevant) return;
-    const replay = (obj: Phaser.GameObjects.Image, anim: string, period: number) => {
-      if (!this.anims.exists(anim)) return;
+    const replay = (obj: Phaser.GameObjects.Image, kind: FxAnimKind) => {
+      if (obj.getData('animKind') === kind) { this.applyFxAnimFrame(obj); return; }
       const age = this.fxFrame - ((obj.getData('pickupFx0') as number) ?? this.fxFrame);
-      const spr = obj as unknown as Phaser.GameObjects.Sprite;
-      spr.play({ key: anim, startFrame: ((age % period) + period) % period });
-      if (obj.getData('pendingSpawn')) spr.anims.pause(); // reveal 時 resume
+      this.startFxAnim(obj, kind, age);
     };
     for (const grp of [this.collectibles, this.healOrbs]) {
       for (const o of [...(grp?.getChildren() ?? [])]) {
@@ -6153,7 +6181,7 @@ export class GameScene extends Phaser.Scene {
           if (this.textures.exists('obj-card_01')
             && (obj.texture.key !== 'obj-card_01' || key.startsWith('obj-card_'))) {
             obj.setTexture('obj-card_01').setScale(1).setOrigin(0.5, 0.5);
-            replay(obj, 'sumo-card', 105);
+            replay(obj, 'sumo-card');
           } else if (key === 'badge' && obj.texture.key === 'missing-placeholder') {
             obj.setTexture('badge').setScale(1);
           }
@@ -6161,7 +6189,7 @@ export class GameScene extends Phaser.Scene {
           if (this.textures.exists('energy_01')
             && (obj.texture.key !== 'energy_01' || key.startsWith('energy_'))) {
             obj.setTexture('energy_01').setScale(1).setOrigin(0.5, 0.5);
-            replay(obj, 'energy-orb', 26);
+            replay(obj, 'energy-orb');
           } else if (key === 'core-orb-heal' && obj.texture.key === 'orb-heal') {
             obj.setTexture('core-orb-heal').setScale(1);
           }
@@ -6204,19 +6232,7 @@ export class GameScene extends Phaser.Scene {
         }
       }
     }
-    if (key.startsWith('obj-bubble_') && this.anims.exists('underwater-bubbles')) {
-      for (const o of this.streamObjs.values()) {
-        const spr = o as Phaser.GameObjects.Sprite;
-        if (spr.active && spr.anims?.currentAnim?.key === 'underwater-bubbles') {
-          // AnimationFrame.index 為 1-based、play startFrame 為 0-based：
-          // 直接傳 index 會跳進 1 幀，末幀 index=101 時 frames[101] 為
-          // undefined 有拋錯風險（101 幀循環取模）
-          spr.play({ key: 'underwater-bubbles',
-            startFrame: ((spr.anims.currentFrame?.index ?? 1) - 1 + 101) % 101 });
-          if (spr.getData('pendingSpawn')) spr.anims.pause();
-        }
-      }
-    }
+    // 泡泡缺幀佔幀者：onLateTexture 已重套當幀換真圖，此處不需處理
   }
 
   /** 外部清檔/他分頁 resync 同 stage：複合物件視覺就地刷新（不重建、
@@ -6294,17 +6310,19 @@ export class GameScene extends Phaser.Scene {
               .setOrigin(10 / 20, 8 / 18).setDepth(-500));
           }
         }
-        // 降級 anim 已由 ensurePickupAnims 重建：四燈一併重播同步相位
-        // （生成時 anim 不存在未 play、或播放中 sprite 引用舊 anim 物件）
-        if (key.startsWith('obj-finish_light_')
-          && group.length && this.anims.exists('finish-lights')) {
-          // 四燈同播但保留現有相位（index 1-based 轉 0-based），
-          // 遲到一張圖不使全域燈序無故跳回 frame0
-          const cur = (group[0] as Phaser.GameObjects.Sprite).anims?.currentFrame?.index;
-          const total = this.anims.get('finish-lights').frames.length;
-          const startFrame = cur && total ? (cur - 1) % total : 0;
-          group.forEach((o) => (o as Phaser.GameObjects.Sprite)
-            .play({ key: 'finish-lights', startFrame }));
+        // 四燈 fx 切幀同步：已啟動者保留 animFx0 相位重套當幀
+        // （遲到一張圖不跳回 frame0）；補建/未啟動者以首燈相位啟動
+        if (key.startsWith('obj-finish_light_') && group.length) {
+          const first = group.find(
+            (o) => (o as Phaser.GameObjects.Image).getData?.('animKind') === 'finish-lights',
+          ) as Phaser.GameObjects.Image | undefined;
+          const age = first
+            ? this.fxFrame - ((first.getData('animFx0') as number) ?? this.fxFrame) : 0;
+          for (const o of group) {
+            const img = o as Phaser.GameObjects.Image;
+            if (img.getData('animKind') === 'finish-lights') this.applyFxAnimFrame(img);
+            else this.startFxAnim(img, 'finish-lights', age);
+          }
         }
       } else if (code >= TILE.MISSION_01 && code <= 11 && meta.heroId) {
         if (k.startsWith('modeA-')) continue; // 模式 A 標記為 terminal 本體、無 group
@@ -6392,7 +6410,7 @@ export class GameScene extends Phaser.Scene {
         for (const [dx, dy] of [[-55, -57.5], [55, -57.5], [-55, 57.5], [55, 57.5]] as const) {
           const fl = this.add.sprite(x + dx, y + dy, this.textures.exists('obj-finish_light_4') ? 'obj-finish_light_4' : 'obj-finish_light_1')
             .setOrigin(10 / 20, 8 / 18).setDepth(-500); // finish_light reg (10,8)/20x18
-          if (this.anims.exists('finish-lights')) fl.play('finish-lights');
+          this.startFxAnim(fl, 'finish-lights');
           group.push(fl);
         }
       }
@@ -6473,9 +6491,7 @@ export class GameScene extends Phaser.Scene {
         : this.textures.exists('badge') ? 'badge' : 'missing-placeholder'; // 兩者皆缺不露 __MISSING 棋盤
       const b = this.collectibles.create(x, y, k) as Phaser.Physics.Arcade.Image;
       b.setOrigin(0.5, 0.5).setDepth(y);
-      if (k === 'obj-card_01' && this.anims.exists('sumo-card')) {
-        (b as unknown as Phaser.GameObjects.Sprite).play('sumo-card');
-      }
+      if (k === 'obj-card_01') this.startFxAnim(b, 'sumo-card');
       this.setupPickup(b, x, y);
       this.hidePendingSpawn(b);
       b.setData('streamKey', key);
@@ -6494,9 +6510,7 @@ export class GameScene extends Phaser.Scene {
       orb.setData('streamKey', key);
       orb.setData('objSeq', this.streamSeq.get(key) ?? 0);
       orb.setData('latePickup', 'energy'); // 占位遲到換圖登記
-      if (k === 'energy_01' && this.anims.exists('energy-orb')) {
-        (orb as unknown as Phaser.GameObjects.Sprite).play('energy-orb');
-      }
+      if (k === 'energy_01') this.startFxAnim(orb, 'energy-orb');
       (orb.body as Phaser.Physics.Arcade.Body).setAllowGravity(false);
       this.streamObjs.set(key, orb);
       return;
@@ -6519,28 +6533,8 @@ export class GameScene extends Phaser.Scene {
     if (def.decorative) {
       // class_UnderwaterBubbles（1_134.ls）：80 幀 Looped、random 起始幀、無碰撞
       const bub = this.add.sprite(x, y, def.key).setDepth(y); // depth=baseY y-sort，pos=objPos
-      // 逐幀 reg origin（game cast Members.csv reg/圖尺寸）：泡泡自 pos 往上浮升，
-      // 後段幀 regY 至 156，中心 origin 會低約 90~130px（1_134/1_62.ls）
-      const BUBBLE_REG: Record<string, [number, number]> = {
-        'obj-bubble_01': [19 / 8, 13 / 8], 'obj-bubble_02': [11 / 8, 21 / 8],
-        'obj-bubble_03': [10 / 14, 30 / 30], 'obj-bubble_04': [14 / 16, 42 / 35],
-        'obj-bubble_05': [17 / 16, 51 / 38], 'obj-bubble_06': [9 / 18, 71 / 45],
-        'obj-bubble_07': [12 / 16, 79 / 45], 'obj-bubble_08': [16 / 15, 85 / 46],
-        'obj-bubble_09': [20 / 25, 96 / 51], 'obj-bubble_10': [21 / 32, 106 / 54],
-        'obj-bubble_11': [14 / 24, 115 / 53], 'obj-bubble_12': [6 / 15, 125 / 53],
-        'obj-bubble_13': [12 / 25, 138 / 59], 'obj-bubble_14': [6 / 24, 151 / 61],
-        'obj-bubble_15': [1 / 23, 156 / 54], 'obj-bubble_16': [4 / 5, 125 / 5],
-        'obj-bubble_17': [11 / 19, 133 / 19],
-      };
-      const applyBubbleReg = () => {
-        const reg = BUBBLE_REG[bub.texture.key];
-        if (reg) bub.setOrigin(reg[0], reg[1]);
-      };
-      if (this.anims.exists('underwater-bubbles')) {
-        bub.on(Phaser.Animations.Events.ANIMATION_UPDATE, applyBubbleReg);
-        bub.play({ key: 'underwater-bubbles', startFrame: Phaser.Math.Between(0, 100) });
-        applyBubbleReg();
-      } else applyBubbleReg();
+      // random 起始幀（1_134.ls random(vis.count)）；逐幀 reg 由 applyFxAnimFrame 套
+      this.startFxAnim(bub, 'underwater-bubbles', Phaser.Math.Between(0, 100));
       this.hidePendingSpawn(bub);
       this.streamObjs.set(key, bub);
       return;
