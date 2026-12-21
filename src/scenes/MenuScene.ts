@@ -3,6 +3,7 @@ import { clearSave, resetSession } from '../systems/SaveManager';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { FLASH_INTRO_ANIM, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, queuedLoaderFile } from './BootScene';
+import { forgetGameTextureInFlight } from './GameScene';
 
 /**
  * 進入遊戲前畫面（原版 class_Screen_*，game.dcr 反編譯 1_80/94/96/97/99/303/304/306.ls）
@@ -113,6 +114,21 @@ export class MenuScene extends Phaser.Scene {
       this.scene.start('Game');
       return;
     }
+    // Game 專用大圖集回 Menu 即移除：win_screen 約 14.3MiB、popup
+    // 一位約 30MiB、模式 A map-* 約 7.3MiB/張，Menu 皆不引用；不移除
+    // 時 WIN 回標題再進 INTRO 與 intro_anim/ben_loading 並存峰值約
+    // 130MiB（ben_loading 每場進 Game 都用、保留）。in-flight 遲到
+    // 抵達者由 addtexture 守衛即到即移除，同步清 in-flight 記錄
+    // 防重進 Game 被 stall 守衛擋重載（第116輪）
+    const evictGameOnly = (key: string): void => {
+      if (key !== 'flash-win_screen' && !key.startsWith('flash-popup-')
+        && !key.startsWith('map-')) return;
+      if (this.textures.exists(key)) this.textures.remove(key);
+      forgetGameTextureInFlight(key);
+    };
+    for (const k of this.textures.getTextureKeys()) evictGameOnly(k);
+    this.textures.on('addtexture', evictGameOnly);
+    this.events.once('shutdown', () => this.textures.off('addtexture', evictGameOnly));
     this.input.keyboard!.on('keydown', (e: KeyboardEvent) => {
       if (e.repeat || e.isComposing) return; // KeyManager 長按不重送；IME 組字不驅動遊戲
       this.checkTitleCombos(e);

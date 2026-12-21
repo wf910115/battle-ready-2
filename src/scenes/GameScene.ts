@@ -57,6 +57,14 @@ const mapFailedAt = new Map<string, number>(); // 模式 A 地圖圖失敗冷卻
 const bgmInFlight = new Map<string, number>();
 const bgmFailedAt = new Map<string, number>(); // 失敗冷卻：25 秒內不重 queue（防 404 以 30fps 狂重試）
 
+/** Menu 移除 Game 專用圖集（win/popup/map-*）後同步清 in-flight 記錄：
+ *  遲到抵達被 Menu 守衛移除時，記錄若殘留，重進 Game 的
+ *  flashStillLoading/mapInFlight 守衛會擋重載最長 25 秒靜圖/無背景 */
+export function forgetGameTextureInFlight(key: string): void {
+  flashInFlight.delete(key);
+  mapInFlight.delete(key);
+}
+
 const WORLD_W = 1600;
 const WORLD_H = 1200;
 
@@ -620,22 +628,28 @@ export class GameScene extends Phaser.Scene {
    */
   private ensureModeAMap(id: string): void {
     const key = `map-${id}`;
-    // 冷卻/in-flight/exists 先查：update 在地圖圖缺席期間每步呼叫，
+    // 缺席時冷卻/in-flight 先查：update 在地圖圖缺席期間每步呼叫，
     // 先全掃約 1600 個 texture key 才查冷卻是每步 GC churn（淘汰
-    // 已在首呼叫完成，冷卻期重掃無事可做）
-    if (this.textures.exists(key)) return;
-    const t = mapInFlight.get(key);
-    if (t !== undefined && performance.now() - t <= FLASH_STALL_MS) return;
-    const f = mapFailedAt.get(key);
-    if (f !== undefined && performance.now() - f <= FLASH_STALL_MS) return;
+    // 已在首呼叫完成，冷卻期重掃無事可做）。已入 cache 時只由
+    // loadMap 呼叫一次，淘汰照跑再 return：原 exists 先 return
+    // 使遲到入 cache 的他關 map-* 永不被淘汰、跨關累積（第116輪）
+    const exists = this.textures.exists(key);
+    if (!exists) {
+      const t = mapInFlight.get(key);
+      if (t !== undefined && performance.now() - t <= FLASH_STALL_MS) return;
+      const f = mapFailedAt.get(key);
+      if (f !== undefined && performance.now() - f <= FLASH_STALL_MS) return;
+    }
     // 只留本關一張（每張解碼約 7.3MiB，跨關累積十三張約 95MiB）：
     // 移除其他 map-* 前先隱藏 mapBg，避免顯示中紋理被抽走露棋盤
     for (const k of this.textures.getTextureKeys()) {
       if (k.startsWith('map-') && k !== key) {
         if (this.mapBg && this.mapBg.texture.key === k) this.mapBg.setVisible(false);
         this.textures.remove(k);
+        mapInFlight.delete(k);
       }
     }
+    if (exists) return;
     mapInFlight.set(key, performance.now());
     const onAdd = (): void => {
       mapInFlight.delete(key);
@@ -1148,9 +1162,17 @@ export class GameScene extends Phaser.Scene {
       if (key.includes('_lite_open_')) this.transform?.refreshLiteOpen();
       this.player?.refreshExternalFrame(key); // 輪盤蹲姿影格遲到補套
       if (key === 'hud_fader_black') this.ensureAllFader(); // 淡幕物件先建好，進行中 allFade 由 updateHudTimers 套 alpha
-      // 模式 A 整張地圖圖遲到：目前地圖即補上（原版關卡 levelData 非空不碰）
-      if (!this.levelData && key === `map-${this.currentMap.id}`) {
-        this.mapBg.setTexture(key).setVisible(true);
+      // 模式 A 整張地圖圖遲到：目前地圖即補上；非本關/原版關期間
+      // 抵達者直接移除，不跨關常駐約 7.3MiB（第116輪；重進該關
+      // ensureModeAMap 重 queue、遲到補貼既有路徑）
+      if (key.startsWith('map-')) {
+        if (!this.levelData && key === `map-${this.currentMap.id}`) {
+          this.mapBg.setTexture(key).setVisible(true);
+        } else {
+          if (this.mapBg && this.mapBg.texture.key === key) this.mapBg.setVisible(false);
+          this.textures.remove(key);
+          mapInFlight.delete(key);
+        }
       }
       // 大鋼牙關水下藍幕遲到：本關即補建（loadMap 同參數）
       if (key === 'water_overlay' && LEVEL_BY_MAP[this.currentMap.id] === 7) {
@@ -2746,14 +2768,16 @@ export class GameScene extends Phaser.Scene {
         this.afterFrames(35, () => this.countdown());
         return;
       }
-      this.lockInput(35 + 175 + 60);
+      // 鎖長依全破與否：未全破 countdown 在 35+100 啟動、只鎖 60，
+      // 一律鎖 35+175+60 會因 lockInput 只延不縮多鎖 75 幀（第116輪）
+      const count = this.stageAliens().filter((a) => this.completed.has(a.id)).length;
+      const allDone = count >= this.stageAliens().length;
+      this.lockInput(35 + (allDone ? 175 : 100) + 60);
       // INTRO 35f 後才 MISSION_COUNT（1_158.ls），congratulations 延後 35f
       // GAMESTATE_MISSION_COUNT（1_158.ls）：congratulations 45f ->
       // beaten0X/allcomplete 45f -> 未全破 100f COUNTDOWN；全破 100f
       // bossunlocked 75f -> 175f 一律 COUNTDOWN 回大廳自由活動，進 Boss
       // 靠碰 Boss 門（class_BossDoor 1_133.ls），不自動傳送
-      const count = this.stageAliens().filter((a) => this.completed.has(a.id)).length;
-      const allDone = count >= this.stageAliens().length;
       at(35, () => this.showHudMessage('congratulations', 45));
       at(35 + 45, () =>
         this.showHudMessage(allDone ? 'allcomplete' : `${count}of`, 45)); // 全破判定照本階段名單長度，非硬編碼 10
@@ -6100,6 +6124,11 @@ export class GameScene extends Phaser.Scene {
     this.tileOriginX = -999;
     this.tileOriginY = -999;
     this.mapBg.setVisible(false);
+    // 原版關不用模式 A 整張地圖圖：已入 cache 者移除不跨關常駐
+    // 約 7.3MiB/張（遲到抵達者由 onLateTexture 移除，第116輪）
+    for (const k of this.textures.getTextureKeys()) {
+      if (k.startsWith('map-')) { this.textures.remove(k); mapInFlight.delete(k); }
+    }
     this.exitMarker.setVisible(false);
     this.exitManhole?.setVisible(false);
 
