@@ -202,9 +202,8 @@ export function saveGame(
         // points 改 delta 公式（同清檔路徑）：兩分頁同起點各得分，
         // max 會吞掉一份增量；磁碟值+本複本未提交增量不重複計。
         // baseline 缺席（未經 session 載入）退回 max 保底不遺失
-        // max 保底：resync/syncSession 已把未提交 delta 併入複本並設
-        // baseline=merged（未寫磁碟），delta 公式會算出 0 遺失該增量；
-        // 並行情境 disk+delta 恆 >= points，max 不影響
+        // max 保底：複本 points 永不小於應寫值，disk+delta 異常偏低
+        // 時不倒退；並行情境 disk+delta 恆 >= points，max 不影響
         mergedPoints = lastSubmitted
           ? Math.max(points, disk.points + Math.max(0, points - lastSubmitted.points))
           : Math.max(points, disk.points);
@@ -225,8 +224,7 @@ export function saveGame(
     // merged：delta=複本-baseline，他分頁 union 進來但不在複本內的
     // id 本來就不會進 delta，用 merged 反而污染——外部清檔後本複本
     // 合法重打該任務/得分未超他分頁高分時，delta 被誤判已提交而
-    // 吞掉、進度遺失。resyncSession 例外：session 複本同步換成
-    // merged，baseline=merged 才一致。
+    // 吞掉、進度遺失。resync/syncSession 同理不推進 baseline。
     // externalClearPending 保留至 resync（GameScene 複本尚未同步）。
     lastSubmitted = submitted;
     baselineEpoch = opts?.merge === false ? readEpoch() : epoch;
@@ -293,6 +291,11 @@ export function clearSave(): void {
 
 // ---- 續作第二階段 stage 存檔（原版無此欄位，另存 key 不動原版格式；
 // key 常數定義於檔頭多分頁區塊，storage listener 需引用）----
+/** 本複本是否已屬舊血統（他分頁清過檔）：WIN 自動清檔等不可逆寫入前查 */
+export function isStaleLineage(): boolean {
+  return externalClearPending
+    || (baselineEpoch !== null && readEpoch() !== baselineEpoch);
+}
 export function saveStage(stage: 1 | 2): boolean {
   // 外部清檔後舊複本的 stage=2 轉換一律不寫回：唯一呼叫點是 Boss 勝
   // 轉換，pending/epoch mismatch 當下呼叫者必為舊血統複本，合法新
@@ -432,8 +435,9 @@ function resyncSession(
     stage,
     firstPlay: disk.firstPlay,
   };
-  lastSubmitted = { completed: new Set(merged), points: session.points };
-  baselineEpoch = readEpoch();
+  // baseline 保留 loadSessionFromDisk 設定的磁碟快照、不可推進到 merged：
+  // merged 含未寫入磁碟的 delta，baseline=merged 會使下一次 resync/save
+  // 算出 delta=0、未提交分數/完成 id 被吞（第106輪稽核）
   externalClearPending = false;
   externalProgressPending = false;
   return session;
@@ -456,8 +460,9 @@ export function syncSession(completed: ReadonlySet<string>, points: number, stag
   s.completed = new Set(completed);
   s.points = points;
   s.stage = stage;
-  lastSubmitted = { completed: new Set(completed), points };
-  baselineEpoch = readEpoch();
+  // 不推進 baseline：session 複本未寫入磁碟，baseline 推進會吞掉
+  // 未提交 delta（同 resyncSession，第106輪稽核）；只有 saveGame
+  // 主存檔寫入成功才推進 baseline
 }
 /** NEWGAME 清檔後 session 同步清零（firstPlay 原版不因 combo 重置，保留） */
 export function resetSession(): void {

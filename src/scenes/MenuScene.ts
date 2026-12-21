@@ -540,13 +540,15 @@ export class MenuScene extends Phaser.Scene {
    * mouseDown 位移 (1,2) + b10_negativeselection vol30；mouseUp（仍在按鈕上）還原並觸發；
    * mouseLeave 還原位移。原版觸發在 mouseUp，非 mouseDown。
    */
-  private button(x: number, y: number, key: string, onClick: () => void): void {
+  private button(x: number, y: number, key: string, onClick: () => void, depth?: number): void {
     if (!this.textures.exists(key)) { // 遲到補建整顆（含 interactive）
-      this.registerLateGui(key, () => this.button(x, y, key, onClick));
+      const slot = depth ?? this.imgDepth++; // 捕捉 z-order 槽，補建不蓋 bracket
+      this.registerLateGui(key, () => this.button(x, y, key, onClick, slot));
       return;
     }
     const b = this.img(x, y, key);
     if (!b) return;
+    if (depth !== undefined) b.setDepth(depth);
     // 按鈕 reg (49,10)/99x21（gui Members.csv）= (floor(w/2), floor(h/2))
     const bf = this.textures.getFrame(key);
     if (bf && bf.width > 0) {
@@ -592,7 +594,11 @@ export class MenuScene extends Phaser.Scene {
     const depth = this.imgDepth++;
     frames.filter((f) => !this.textures.exists(f)).forEach((f) =>
       this.registerLateGui(f, () => { // 缺幀遲到：銷毀降級 bracket 重建全幀
-        const curX = this.bracket?.active ? this.bracket.x : x;
+        // 三幀全缺期間 bracket=null、moveSelection 只改 selectionNext：
+        // 補建 x 依當下選取推導（240/360 雙鈕頁），不顯示在錯誤側
+        const curX = this.bracket?.active ? this.bracket.x
+          : (x === 240 || x === 360) && this.page !== 'title' && this.page !== 'loadgame'
+            ? (this.selectionNext ? 360 : 240) : x;
         this.bracket?.destroy(); this.bracket = null;
         this.imgDepth = depth; // 重建沿用原 depth 槽
         this.makeBracket(curX, y, frames);

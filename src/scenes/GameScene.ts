@@ -8,7 +8,7 @@ import { EFFECT_SEQUENCES } from '../data/effectSequences';
 import { FRAME_REG } from '../data/frameReg';
 import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
-import { clearSave, getSession, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
+import { clearSave, getSession, isStaleLineage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile } from './BootScene';
 import {
@@ -521,6 +521,7 @@ export class GameScene extends Phaser.Scene {
   // 載入/WIN 畫面 gui 靜圖遲到補建登記（screenWait 身分為世代 token）
   private lateScreen: { wait: (() => void) | null; key: string; build: () => void }[] = [];
   private suppressLateScreen = 0;
+  private screenImgDepth = 0; // screenImg z-order 槽（遲到補建沿用原槽不蓋上層）
   // class_View（1_104.ls）：viewCenter 每幀朝 focus 移動差值的 1/4
   private viewCenter: [number, number] | null = null;
   // 串流生成首幀不可見（update 結尾 spawn、下一物件/敵人 update 幀才顯示，1_158.ls）
@@ -679,7 +680,7 @@ export class GameScene extends Phaser.Scene {
     this.pendingDeactivate = false; this.pendingWheelRelease = false;
     this.xPhysicallyDown = false;
     this.screenObjs = []; this.screenWait = null; this.screenReady = false;
-    this.screenIsWin = false; this.screenBracketUnsub = null; this.screenBracketImg = null; this.lateScreen = [];
+    this.screenIsWin = false; this.screenBracketUnsub = null; this.screenBracketImg = null; this.lateScreen = []; this.screenImgDepth = 0;
     this.hbSegments = []; this.scoreDigits = []; this.scoreCommas = [];
     this.hbBandBg = null; this.hbBandFg = null; this.hbHealthText = null; this.bgmPending = false;
     this.countDigits = []; this.bossSegments = []; this.bossRef = null;
@@ -1005,6 +1006,7 @@ export class GameScene extends Phaser.Scene {
       }
       // 常駐燈只在 setState 呼叫 updateLiteOpen，IDLE 期間遲到不亮
       if (key.includes('_lite_open_')) this.transform?.refreshLiteOpen();
+      this.player?.refreshExternalFrame(key); // 輪盤蹲姿影格遲到補套
       if (key === 'hud_fader_black') this.ensureAllFader(); // 淡幕物件先建好，進行中 allFade 由 updateHudTimers 套 alpha
       // 模式 A 整張地圖圖遲到：目前地圖即補上（原版關卡 levelData 非空不碰）
       if (!this.levelData && key === `map-${this.currentMap.id}`) {
@@ -1586,17 +1588,20 @@ export class GameScene extends Phaser.Scene {
     'gui-load_01': [40 / 7, 10 / 21],
   };
 
-  private screenImg(x: number, y: number, key: string): Phaser.GameObjects.Image | null {
+  private screenImg(x: number, y: number, key: string, depth?: number): Phaser.GameObjects.Image | null {
+    // z-order 槽：同 depth 以插入序繪製，遲到補建者會蓋住上層圖
+    // （kirby_dots 蓋 title/文字）；捕捉槽位、補建沿用（比照 Menu img）
+    const slot = depth ?? 21001 + (this.screenImgDepth++) * 0.001;
     if (!this.textures.exists(key)) { // 安全 fallback：缺圖跳過不崩潰，遲到補建
       if (!this.suppressLateScreen && this.screenWait) {
         const wait = this.screenWait;
         this.lateScreen.push({ wait, key, build: () => {
-          this.suppressLateScreen++; this.screenImg(x, y, key); this.suppressLateScreen--;
+          this.suppressLateScreen++; this.screenImg(x, y, key, slot); this.suppressLateScreen--;
         } });
       }
       return null;
     }
-    const img = this.add.image(x, y, key).setScrollFactor(0).setDepth(21001);
+    const img = this.add.image(x, y, key).setScrollFactor(0).setDepth(slot);
     const reg = GameScene.GUI_REG[key];
     if (reg) img.setOrigin(reg[0], reg[1]);
     else {
@@ -1788,8 +1793,12 @@ export class GameScene extends Phaser.Scene {
     this.inBossLevel = false; // 離開 Boss 關（HUD 銷毀）
     this.bossBarShown = false;
     this.clearScreen();
-    clearSave();
-    resetSession(); // session 同步清零（比照 Menu NEWGAME），不留 stage2 殘值
+    // 結算期間他分頁已清檔重打（新血統）：本分頁自動清檔會抹掉新進度，
+    // 舊血統只清本地顯示、shutdown syncSession 走 clear resync 對齊磁碟
+    if (!isStaleLineage()) {
+      clearSave();
+      resetSession(); // session 同步清零（比照 Menu NEWGAME），不留 stage2 殘值
+    }
     this.stage = 1;
     this.completed.clear();
     this.score = 0;
@@ -1921,6 +1930,7 @@ export class GameScene extends Phaser.Scene {
     this.screenBracketUnsub = null;
     this.screenBracketImg = null;
     this.lateScreen = [];
+    this.screenImgDepth = 0;
     this.screenObjs.forEach((o) => o.destroy());
     this.screenObjs = [];
   }

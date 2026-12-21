@@ -179,7 +179,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     } else {
       key = resolveStateTextureKey(
         tex, this.charId,
-        (frame.startsWith('run') ? frame : frame === 'hit' ? 'hurt' : 'attack') as CharacterState,
+        (frame.startsWith('run') ? frame : frame === 'hit' || frame === 'hurt' ? 'hurt' : 'attack') as CharacterState,
       );
       flip = this.facing < 0;
     }
@@ -199,16 +199,24 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    */
   /** 外部指定影格（變身蹲姿等），繞過序列引擎 */
   frameLocked = false;
+  private externalFrameKey: string | null = null;
   setExternalFrame(key: string): void {
     this.frameLocked = true;
+    this.externalFrameKey = key;
     if (this.scene.textures.exists(key)) {
       this.setTexture(key);
+      this.setFlipX(false); // 外部影格皆左右獨立圖（ben_[rl]_transform），不清除會繼承缺側占位的 flipX 再鏡像一次
       this.setScale(1); // 外部影格皆原版影格原尺寸（同 applySeqFrame）；不重設會繼承占位縮放，輪盤蹲姿整段尺寸錯誤
       this.applyFrameOrigin(); // 換幀當下即套 reg origin，不等 PRE_UPDATE 還原
     }
   }
+  /** Boot watchdog 遲到圖：蹲姿影格遲到時補套，否則整個輪盤期間停在舊姿勢 */
+  refreshExternalFrame(key: string): void {
+    if (this.frameLocked && this.externalFrameKey === key) this.setExternalFrame(key);
+  }
   clearExternalFrame(): void {
     this.frameLocked = false;
+    this.externalFrameKey = null;
     this.playAction('idle');
   }
 
@@ -284,7 +292,15 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
    * 換到新面向的序列幀表（同 seqIndex 夾制），hitSwapFlip 等規則
    * 仍由 setFrameTexture 統一決定；frameLocked（變身蹲姿）不碰 */
   refreshFacing(): void {
-    if (this.frameLocked || !this.seq || !this.seqFrames.length) return;
+    if (this.frameLocked) return;
+    if (!this.seq || !this.seqFrames.length) {
+      // 缺序列但保留 victory/death 語意（fallback 英雄）：至少翻面+reg
+      if (this.seqState === 'victory' || this.seqState === 'death') {
+        this.setFlipX(this.facing < 0);
+        this.applyFrameOrigin();
+      }
+      return;
+    }
     this.seqFrames = this.facing < 0 && this.seq.framesLeft
       ? this.seq.framesLeft : this.seq.frames;
     if (this.seqIndex >= this.seqFrames.length) {
