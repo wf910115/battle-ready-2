@@ -5,7 +5,7 @@ import { MenuScene } from './scenes/MenuScene';
 
 /**
  * 原版 Battle Ready 畫布為 600x400 原生解析度（素材原尺寸 1:1、不拉伸），
- * 以 Scale.FIT 依瀏覽器視窗等比例放大顯示。
+ * 固定 600x400 顯示、不放大（2026-12-22 用戶指定）。
  */
 const VIEW_W = 600;
 const VIEW_H = 400;
@@ -22,7 +22,7 @@ const game = new Phaser.Game({
   roundPixels: true,
   backgroundColor: '#2b332a',
   scale: {
-    mode: Phaser.Scale.FIT, // 等比例縮放至視窗大小
+    mode: Phaser.Scale.NONE, // 固定 600x400 不放大（2026-12-22 用戶指定）
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
   // 方向鍵/Space 全程 capture（preventDefault 防捲頁），含 Boot/Menu 階段
