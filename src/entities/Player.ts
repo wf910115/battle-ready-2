@@ -254,7 +254,8 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     // 時黑剪影不殘留
     if (this.seqState === 'hit' && state !== 'hit') this.clearTint();
     this.seq = seq;
-    // 原版左右 action 幀數不同時（鑽石戰神攻擊左5/右8，1_120.ls）依面向選序列
+    // 左右 action 幀數不同時依面向選序列（鑽石戰神原版左5/右8，
+    // 用戶要求現左右皆 8 幀、勿改回左5，見 characterProfiles）
     this.seqFrames = this.facing < 0 && seq.framesLeft ? seq.framesLeft : seq.frames;
     // ghostfreak Dead illegal 版（1_173.ls）/ stinkfly Dead airborne 版（1_189.ls）：
     // 非 #normal 地面死亡時序列尾端只有 ben_*_fall、無 ben_*_dead（age45 照常結算）

@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { clearSave, resetSession } from '../systems/SaveManager';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { FLASH_INTRO_ANIM, playFlashAnim } from '../data/flashAnims';
-import { drainBootPending, evictLoaderFile } from './BootScene';
+import { bootPending, drainBootPending, evictLoaderFile } from './BootScene';
 
 /**
  * 進入遊戲前畫面（原版 class_Screen_*，game.dcr 反編譯 1_80/94/96/97/99/303/304/306.ls）
@@ -114,6 +114,20 @@ export class MenuScene extends Phaser.Scene {
       this.onKey(e.code);
     });
     drainBootPending(this); // Boot stall 丟棄素材背景 re-queue（正常恆空）
+    // 750 主幀週期 recheck 直到清空（比照 Game）：第108輪 inflight/
+    // queue 給 25 秒寬限後，Menu 只 drain 一次會跳過寬限中檔案、原
+    // inflight 真掛死或 drain 檔失敗時停留標題頁永不重試。直接 push
+    // frameQueue 不經 afterMainFrames（其 pageGen 捕捉換頁即失效）
+    const recheckBoot = (): void => {
+      if (!bootPending.length) return;
+      drainBootPending(this);
+      if (bootPending.length) {
+        this.frameQueue.push({ due: this.mainFrame + 750, fn: recheckBoot });
+      }
+    };
+    if (bootPending.length) {
+      this.frameQueue.push({ due: this.mainFrame + 750, fn: recheckBoot });
+    }
     const onLateGui = (key: string): void => {
       if (!key.startsWith('gui-')) return;
       const due = this.lateGui.filter((e) => e.key === key && e.gen === this.pageGen);
@@ -269,17 +283,20 @@ export class MenuScene extends Phaser.Scene {
     if (this.introMusicLoadAt && now - this.introMusicLoadAt <= 25000) return;
     if (this.introMusicFailedAt && now - this.introMusicFailedAt <= 25000) return;
     this.introMusicLoadAt = now;
+    const onComplete = (): void => {
+      this.load.off('loaderror', onErr);
+      this.introMusicLoadAt = 0;
+    };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== 'music_intro') return;
       this.load.off('loaderror', onErr);
+      // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
+      this.load.off('filecomplete-audio-music_intro', onComplete);
       this.introMusicLoadAt = 0; this.introMusicFailedAt = performance.now();
       console.warn('[MenuScene] music_intro 載入失敗，已略過並使用 fallback');
     };
     this.load.on('loaderror', onErr);
-    this.load.once('filecomplete-audio-music_intro', () => {
-      this.load.off('loaderror', onErr);
-      this.introMusicLoadAt = 0;
-    });
+    this.load.once('filecomplete-audio-music_intro', onComplete);
     evictLoaderFile(this.load, 'audio', 'music_intro'); // stall 舊檔不擋重試
     this.load.audio('music_intro', 'assets/audio/music_intro.wav');
     this.load.start();

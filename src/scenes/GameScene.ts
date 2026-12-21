@@ -392,6 +392,11 @@ export class GameScene extends Phaser.Scene {
   private flashPopupLoading = new Set<string>();
   private flashPopupFailed = new Map<string, number>(); // id -> 失敗主幀（冷卻 750 幀後重試）
   private flashPopupWanted: string | null = null; // 最近請求的英雄，載入完成時非 wanted 者移除保峰值
+  // popup addtexture once 的上一 attempt 清理函式（id -> off）：stall
+  // 放行刻意保留 once 等遲到，但新 attempt 再註冊一組後舊者成永久
+  // 孤兒、日後成功重複 onPopupFlashReady；新 attempt 註冊前 off 舊的
+  // 無損（新 listener 掛同一事件，遲到抵達照樣接得到，第109輪）
+  private flashPopupLateCleanup = new Map<string, () => void>();
   private popupFlashFallback: Phaser.GameObjects.Image | null = null;
   private popupFlashShown = false;
   private popupInfoBuilder: (() => void) | null = null; // 彈窗靜圖遲到補建（冪等，只補缺件）
@@ -577,10 +582,13 @@ export class GameScene extends Phaser.Scene {
     mapInFlight.set(key, performance.now());
     const onAdd = (): void => { mapInFlight.delete(key); };
     this.textures.once(`addtexture-${key}`, onAdd);
+    const onComplete = (): void => { this.load.off('loaderror', onErr); };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
       this.textures.off(`addtexture-${key}`, onAdd);
+      // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
+      this.load.off(`filecomplete-image-${key}`, onComplete);
       mapInFlight.delete(key);
       mapFailedAt.set(key, performance.now()); // 冷卻後 update 自動重試
       console.warn(`[GameScene] 模式 A 地圖圖載入失敗，已略過並使用 fallback：${key}`);
@@ -588,8 +596,7 @@ export class GameScene extends Phaser.Scene {
     this.load.on('loaderror', onErr);
     // 成功路徑以單檔 filecomplete 移除 onErr：loader complete 是整批
     // 事件，同批其他檔案掛住時永不觸發、監聽殘留累積（evict 重 queue 後）
-    this.load.once(`filecomplete-image-${key}`,
-      () => this.load.off('loaderror', onErr));
+    this.load.once(`filecomplete-image-${key}`, onComplete);
     evictLoaderFile(this.load, 'image', key); // stall 掛住舊檔不擋重試
     this.load.image(key, mapTexturePath(id));
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
@@ -603,16 +610,18 @@ export class GameScene extends Phaser.Scene {
     // 觸發的 addtexture once，冷卻重試不累積 listener
     const onAdd = (): void => { flashInFlight.delete(key); };
     this.textures.once(`addtexture-${key}`, onAdd);
+    const onComplete = (): void => { this.load.off('loaderror', onErr); };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
       this.textures.off(`addtexture-${key}`, onAdd);
+      // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
+      this.load.off(`filecomplete-spritesheet-${key}`, onComplete);
       flashInFlight.delete(key);
       console.warn(`[GameScene] Flash 圖集載入失敗，已略過並使用 fallback：${key}`);
     };
     this.load.on('loaderror', onErr);
-    this.load.once(`filecomplete-spritesheet-${key}`,
-      () => this.load.off('loaderror', onErr));
+    this.load.once(`filecomplete-spritesheet-${key}`, onComplete);
     evictLoaderFile(this.load, 'spritesheet', key); // stall 掛住舊檔不擋重試
     this.load.spritesheet(key, path, { frameWidth: fw, frameHeight: fh });
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
@@ -1122,8 +1131,10 @@ export class GameScene extends Phaser.Scene {
           fb.setOrigin(Math.floor(f.width / 2) / f.width, Math.floor(f.height / 2) / f.height);
         }
       }
-      // 載入/WIN 畫面 gui 靜圖遲到補建（世代=screenWait 身分）
-      if (key.startsWith('gui-') && this.screenWait) {
+      // 載入/WIN 畫面 gui 靜圖與 Flash 圖集遲到補建（世代=screenWait
+      // 身分；ben_loading/win_screen 遲到換圖第109輪，popup/INTRO
+      // 已有、此二處為僅剩缺口，WIN/WAIT 畫面無限停留等按鍵）
+      if ((key.startsWith('gui-') || key.startsWith('flash-')) && this.screenWait) {
         const due = this.lateScreen.filter((e) => e.key === key && e.wait === this.screenWait);
         this.lateScreen = this.lateScreen.filter((e) => !due.includes(e));
         due.forEach((e) => e.build());
@@ -1731,7 +1742,22 @@ export class GameScene extends Phaser.Scene {
         { loop: true, depth: 21001, scrollFactor0: true, origin: [300 / 600, 120 / 241],
           displaySize: [600, 223], driver: this.mainFrameDriver() }); // score rect 600x223
       if (anim) this.screenObjs.push(anim);
-      else this.screenImg(300, 160, 'gui-level_load'); // 圖集缺檔 fallback
+      else {
+        const fb = this.screenImg(300, 160, 'gui-level_load'); // 圖集缺檔 fallback
+        // 圖集遲到抵達換上動畫（ensure 入口重試的完成路徑）；fallback
+        // 圖本身亦遲到時其 lateScreen 登記一併移除、防蓋回動畫
+        this.lateScreen.push({ wait: onEnter, key: 'flash-ben_loading', build: () => {
+          this.lateScreen = this.lateScreen.filter(
+            (e) => !(e.wait === onEnter && e.key === 'gui-level_load'));
+          const late = playFlashAnim(this, 300, 160, 'flash-ben_loading', FLASH_BEN_LOADING,
+            { loop: true, depth: 21001, scrollFactor0: true, origin: [300 / 600, 120 / 241],
+              displaySize: [600, 223], driver: this.mainFrameDriver() });
+          if (late) {
+            this.screenObjs.push(late);
+            if (fb?.active) fb.destroy();
+          }
+        } });
+      }
       this.screenImg(300, 200, 'gui-kirby_dots');
       this.screenImg(300, 23, 'gui-title_getready');
     }
@@ -1826,12 +1852,26 @@ export class GameScene extends Phaser.Scene {
     // 版面照 score WIN 幀段：win_screen loc (300,160)（reg (300,125)）23f 停末幀、
     // kirby_dots ch4、title_youwin (300,289)、text_win_01/02 (300,314)/(300,329)
     // 於 +5/+21 幀加入、button_playagain/bracket (300,377)
-    this.ensureWinFlash(); // 失敗/stall 後 WIN 當下即重試（遲到完成不換圖、靜圖照常）
+    this.ensureWinFlash(); // 失敗/stall 後 WIN 當下即重試（遲到完成換圖，見下）
     const winAnim = playFlashAnim(this, 300, 160, 'flash-win_screen', FLASH_WIN_SCREEN,
       { depth: 21001, scrollFactor0: true, origin: [300 / 600, 125 / 250],
         driver: this.mainFrameDriver() });
     if (winAnim) this.screenObjs.push(winAnim);
-    else this.screenImg(300, 160, 'gui-level_load');
+    else {
+      const fb = this.screenImg(300, 160, 'gui-level_load');
+      const wait = this.screenWait;
+      this.lateScreen.push({ wait, key: 'flash-win_screen', build: () => {
+        this.lateScreen = this.lateScreen.filter(
+          (e) => !(e.wait === wait && e.key === 'gui-level_load'));
+        const late = playFlashAnim(this, 300, 160, 'flash-win_screen', FLASH_WIN_SCREEN,
+          { depth: 21001, scrollFactor0: true, origin: [300 / 600, 125 / 250],
+            driver: this.mainFrameDriver() });
+        if (late) {
+          this.screenObjs.push(late);
+          if (fb?.active) fb.destroy();
+        }
+      } });
+    }
     this.screenImg(300, 200, 'gui-kirby_dots');
     this.screenImg(300, 289, 'gui-title_youwin');
     this.delayedScreenImg(5, 300, 314, 'gui-text_win_01');
@@ -2011,18 +2051,21 @@ export class GameScene extends Phaser.Scene {
     const f = bgmFailedAt.get(key);
     if (f !== undefined && performance.now() - f <= FLASH_STALL_MS) return;
     bgmInFlight.set(key, performance.now());
+    const onComplete = (): void => {
+      this.load.off('loaderror', onErr);
+      bgmInFlight.delete(key);
+    };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
+      // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
+      this.load.off(`filecomplete-audio-${key}`, onComplete);
       bgmInFlight.delete(key);
       bgmFailedAt.set(key, performance.now()); // 冷卻後 bgmPending 分支自動重試
       console.warn(`[GameScene] 任務 BGM 載入失敗，已略過並使用 fallback：${key}`);
     };
     this.load.on('loaderror', onErr);
-    this.load.once(`filecomplete-audio-${key}`, () => {
-      this.load.off('loaderror', onErr);
-      bgmInFlight.delete(key);
-    });
+    this.load.once(`filecomplete-audio-${key}`, onComplete);
     evictLoaderFile(this.load, 'audio', key); // stall 掛住舊檔不擋重試
     this.load.audio(key, `assets/audio/${key}.wav`);
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
@@ -4136,11 +4179,16 @@ export class GameScene extends Phaser.Scene {
         if (ok) this.onPopupFlashReady(id, key);
         else this.loadNextWantedPopupFlash(id);
       };
-      this.textures.once(`addtexture-${key}`, () => {
+      this.flashPopupLateCleanup.get(id)?.(); // off 上一 attempt 殘留 once
+      const onAddOld = (): void => {
+        this.flashPopupLateCleanup.delete(id);
         // stall 逾時放行後遲到入 cache：仍走完成邏輯換圖/清失敗記憶
         if (settled) { flashInFlight.delete(key); this.onPopupFlashReady(id, key); return; }
         finish(true);
-      });
+      };
+      this.flashPopupLateCleanup.set(id,
+        () => this.textures.off(`addtexture-${key}`, onAddOld));
+      this.textures.once(`addtexture-${key}`, onAddOld);
       // 舊請求其實已在離場期間失敗（無通知）時 addtexture 永不觸發，
       // 同 stall 逾時放行，避免 loading 旗標卡死序列化。圖已入 cache
       // 但同批其他檔案掛住時亦走完成路徑，不可直接 return（旗標殘留
@@ -4176,6 +4224,7 @@ export class GameScene extends Phaser.Scene {
       else this.loadNextWantedPopupFlash(id);
     };
     const onAdd = (): void => {
+      this.flashPopupLateCleanup.delete(id);
       // stall 逾時放行後遲到入 cache：仍走完成邏輯換圖/清失敗記憶
       if (settled) { flashInFlight.delete(key); this.onPopupFlashReady(id, key); return; }
       finish(true);
@@ -4190,6 +4239,9 @@ export class GameScene extends Phaser.Scene {
       finish(false);
     };
     this.load.on('loaderror', onErr);
+    this.flashPopupLateCleanup.get(id)?.(); // off 上一 attempt 殘留 once
+    this.flashPopupLateCleanup.set(id,
+      () => this.textures.off(`addtexture-${key}`, onAdd));
     this.textures.once(`addtexture-${key}`, onAdd);
     // stall watchdog：請求掛住（非 404）時 addtexture 永不觸發，
     // 該英雄整場靜圖且後續圖集序列化一併卡住；750 幀（25 秒）未到

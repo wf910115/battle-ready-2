@@ -218,6 +218,15 @@ export function saveGame(
     const pStr = Number.isInteger(p) ? p.toFixed(0)
       : p.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
     const plain = `["${SAVE_FORMAT_VERSION}", [${props}], ${pStr}]`;
+    // 寫入前緊鄰複查 epoch（RMW 縮窗，第109輪）：讀 epoch/disk 後、
+    // setItem 前他分頁完成 clearSave 時，舊 merged 整包寫回會復活
+    // 清檔且 baseline 記清檔前 epoch、清檔永久失效。複查不一致即
+    // 放棄本次寫入、不推進 baseline，未提交 delta 由下次 save/resync
+    // 的 delta 模式疊上新血統不遺失
+    if (opts?.merge !== false && readEpoch() !== epoch) {
+      externalClearPending = true;
+      return;
+    }
     localStorage.setItem(FILE_NAME, btoa(lingoFish().encrypt(plain)));
     // 主存檔寫入成功才更新 baseline（失敗保留舊值，下次 save 重算
     // delta 不遺失）。baseline 一律是 submitted（本複本提交值）而非

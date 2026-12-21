@@ -75,6 +75,10 @@ interface BootPendingFile {
 }
 export const bootPending: BootPendingFile[] = [];
 const bootDrainArmed = new WeakSet<Phaser.Scene>();
+// text filecomplete once 的上一 attempt 清理函式（key -> off）：失敗時
+// once 永不觸發、重 queue 再疊一個，成功全觸發 parse（冪等僅浪費）；
+// 新 attempt 註冊前先 off 舊的，累積上限每 key 一個（第109輪）
+const bootTextCleanup = new Map<string, () => void>();
 
 /** 同場景 stall 重試前先踢掉掛住的舊 file：Phaser addFile 的 keyExists
  * 檢查 list/inflight/queue，同 type+key 衝突靜默丟棄新檔——不 evict
@@ -151,8 +155,14 @@ export function drainBootPending(scene: Phaser.Scene): void {
       scene.load.text(f.key, f.url);
       // 遲到 level JSON 下一關 loadMap 重讀 cache.json 自動生效；
       // badge/healthbar config 只在 Game create 讀，遲到者重進 Game 套用
-      scene.load.once(`filecomplete-text-${f.key}`,
-        () => { parseBootText(scene, f.key); });
+      bootTextCleanup.get(f.key)?.(); // off 上一 attempt 殘留 once
+      const onTextDone = (): void => {
+        bootTextCleanup.delete(f.key);
+        parseBootText(scene, f.key);
+      };
+      bootTextCleanup.set(f.key,
+        () => scene.load.off(`filecomplete-text-${f.key}`, onTextDone));
+      scene.load.once(`filecomplete-text-${f.key}`, onTextDone);
     } else continue;
     f.queuedAt = now;
     queued = true;
