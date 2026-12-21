@@ -4208,7 +4208,7 @@ export class GameScene extends Phaser.Scene {
     if (!fb?.active) return;
     const [ax, ay] = this.ui(300, 136);
     const flash = playFlashAnim(this, ax, ay, key, FLASH_POPUP[id],
-      { depth: 10501, scrollFactor0: true, origin: [247 / 495, 110 / 220],
+      { depth: 10501, scrollFactor0: true, loop: true, origin: [247 / 495, 110 / 220],
         driver: this.mainFrameDriver() });
     if (!flash) return;
     this.popupFlashShown = true;
@@ -6972,12 +6972,12 @@ export class GameScene extends Phaser.Scene {
         // fallthrough 至 popupBtn/bracket 段
       } else {
       // animOverlay (300,136)：mission_popup_animations Flash（495x220，reg (247,110)）
-      // INFO 第 2 幀 goToFrame(英雄 label) + play，180f 停末幀（1_114.ls）；
+      // INFO 第 2 幀 goToFrame(英雄 label) + play，180f 循環播放（2026-12-22 用戶要求 loop）；
       // 圖集缺檔 fallback 英雄圖原尺寸
       const [ax, ay] = this.ui(300, 136);
       const flash = FLASH_POPUP[a.id]
         ? playFlashAnim(this, ax, ay, `flash-popup-${a.id}`, FLASH_POPUP[a.id],
-          { depth: 10501, scrollFactor0: true, delayFrames: 2, origin: [247 / 495, 110 / 220],
+          { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: true, origin: [247 / 495, 110 / 220],
             driver: this.mainFrameDriver() })
         : null;
       if (flash) { this.popupFlashShown = true; this.popupObjs.push(flash); }
