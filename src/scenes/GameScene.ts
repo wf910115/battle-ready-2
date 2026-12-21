@@ -591,6 +591,7 @@ export class GameScene extends Phaser.Scene {
   private popupTransformKey = false;
   private pendingDeactivate = false;
   private pendingWheelRelease = false; // 輪盤按住中開彈窗、放開 X 被吞的延遲放開
+  private popupQueueSeq = 0; // 彈窗 X 延遲佇列世代：密技跳關遞增使舊佇列失效
   private xPhysicallyDown = false; // popup 佇列執行時 X 是否仍按住
   private bgmUnlocked = false; // 瀏覽器自動播放：首次按鍵/載入畫面確認後才 startMusic
   private viewClock = 0;
@@ -639,6 +640,13 @@ export class GameScene extends Phaser.Scene {
     const onAdd = (): void => {
       mapInFlight.delete(key);
       this.lateAddCleanup.delete(key);
+      // 紋理經 drainBootPending 等其他路徑先入 cache、本 queue 檔案
+      // 後到才 error 時，onErr 會誤寫 mapFailedAt 冷卻（圖被跨關淘汰
+      // 後回來 25 秒無背景）；入 cache 即清 loaderror/filecomplete
+      // 監聽（onErr/onComplete 下方宣告，addtexture 非同步觸發安全）
+      this.load.off('loaderror', onErr);
+      this.load.off(`filecomplete-image-${key}`, onComplete);
+      this.loadErrCleanup.delete(key);
     };
     this.lateAddCleanup.get(key)?.(); // off 上一 attempt 殘留 once
     this.lateAddCleanup.set(key,
@@ -683,6 +691,11 @@ export class GameScene extends Phaser.Scene {
     const onAdd = (): void => {
       flashInFlight.delete(key);
       this.lateAddCleanup.delete(key);
+      // 同 ensureModeAMap：其他路徑先入 cache 後本 queue 檔案 error
+      // 不可殘留 onErr 誤判（onErr/onComplete 下方宣告，非同步安全）
+      this.load.off('loaderror', onErr);
+      this.load.off(`filecomplete-spritesheet-${key}`, onComplete);
+      this.loadErrCleanup.delete(key);
     };
     this.lateAddCleanup.get(key)?.(); // off 上一 attempt 殘留 once
     this.lateAddCleanup.set(key,
@@ -740,6 +753,14 @@ export class GameScene extends Phaser.Scene {
           this.textures.remove('flash-intro_anim');
         }
       });
+    }
+    // Boot stall 後 intro_anim 在 Menu drain 載入成功、玩家快速進
+    // Game 時 bootPending 條目仍在：上方已移除紋理，750 幀 recheck
+    // 冷卻屆滿會在 Game 內重新 queue 且 introRemoveArmed=false 整場
+    // 保留、釋放設計失效。進 Game 先剔除該條目（回 Menu INTRO 由
+    // ensureIntroFlash 重載，靜圖 fallback 先行）
+    for (let i = bootPending.length - 1; i >= 0; i--) {
+      if (bootPending[i].key === 'flash-intro_anim') bootPending.splice(i, 1);
     }
     this.ensureBenLoadingFlash(); // win_screen 延後至全破/Boss（ensureWinFlash）
     // Boot stall 丟棄素材背景 re-queue＋750 幀週期 recheck 直到清空
@@ -3044,6 +3065,7 @@ export class GameScene extends Phaser.Scene {
    * 舊狀態待觸發事件由 changeLevel 的 stateSeq 遞增取消。
    */
   private prepareForceJump(): void {
+    this.popupQueueSeq++; // 關窗 X 延遲佇列失效，不把輪盤帶進跳關後場景
     if (this.popupAlien) this.closeMissionPopup(true); // 密技跳關 popup 隨 unloadLevel 銷毀，不播 dis（1_158.ls）
     this.mission = null;
     this.settlingMission = null;
@@ -3054,6 +3076,14 @@ export class GameScene extends Phaser.Scene {
     this.winGameStarted = false;
     this.transform.cancelForLevelChange();
     this.transform.energyDurationFrames = TransformSystem.ENERGY_FRAMES;
+    // Boss spin 中跳關：clear 敵人不停 boss_spin loop、whirl 靜止殘留
+    // 至載入畫面 stopAllSounds（淡出期可見可聽，第113輪）
+    audioMgr(this).stopSound('boss_spin');
+    // bossRef 上方已清 null，掃敵人群銷毀 whirl（僅 Boss 有此 data）
+    for (const e of this.enemies.getChildren()) {
+      const whirl = e.getData('whirl') as Phaser.GameObjects.Image | undefined;
+      if (whirl) { whirl.destroy(); e.setData('whirl', undefined); }
+    }
     this.enemies.clear(true, true);
     this.enemyShots.clear(true, true);
     this.shots.clear(true, true);
@@ -4360,6 +4390,9 @@ export class GameScene extends Phaser.Scene {
     };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
+      // stall watchdog 放行後舊 XHR 遲到 error：舊 closure 不可刷新
+      // 失敗冷卻（與 watchdog attempt 守衛一致，第113輪）
+      if (this.flashPopupAttempt.get(id) !== attempt) return;
       this.flashPopupFailed.set(id, this.mainFrame);
       // 404 的 addtexture once 永不觸發，不移除則冷卻重試每次多留一個
       // （stall 逾時路徑不經此處，保留 once 等遲到入 cache）
@@ -7279,7 +7312,13 @@ export class GameScene extends Phaser.Scene {
     this.pendingUntransform = false; this.popupTransformKey = false;
     this.pendingDeactivate = false; this.pendingWheelRelease = false;
     if (untransform || transformKey || deactivate || wheelRelease) {
+      // 世代 token：佇列執行前密技跳關（prepareForceJump 遞增）即失效，
+      // 否則 cancel 佇列因跳關同處 changeLevelPhase 誤走 accept 的
+      // forceActivate，ROTATE 殘留進大廳/Boss、X 放開被載入畫面吞掉
+      // 輪盤永不放開半軟鎖（第113輪）。新關窗遞增亦使舊佇列失效
+      const queueSeq = ++this.popupQueueSeq;
       this.afterMainFrames(1, () => {
+        if (queueSeq !== this.popupQueueSeq) return;
         if (untransform) {
           // 同 keydown-X 外星人分支：pending HIT 先消費 age1 再變回；
           // pending DEAD（登記後才致命傷）消費並中止變回

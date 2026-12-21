@@ -310,9 +310,14 @@ export function isStaleLineage(): boolean {
  * 清檔前查，否則整包清零抹掉他分頁剛存的分數/完成（不可逆）。
  * 不可改查 externalProgressPending：saveGame 已 union 併入後旗標仍保留
  * 待大廳 resync 更新複本，直接查會誤擋正常 WIN 清檔。重讀磁碟比對：
- * disk 完成 id 不在本複本、或 disk 分數高於本複本分數即未併入。
- * 本分頁 saveGame 曾把他分頁高分 union 進磁碟時 disk 亦高於本地
- * score，同樣跳過清檔——平行進度不該被自動清檔抹掉，方向安全。
+ * disk 完成 id 不在本複本、或 disk 分數高於 baseline（上次提交值）
+ * 即未併入。不可比本複本分數：最終 Boss 死亡先本地 +1000000、WIN
+ * 清檔前未 saveGame，他分頁期間推進存檔的分數遠低於含百萬分的
+ * 本地分數會被遮蔽、整包清掉（第113輪）。比 baseline 不變量：
+ * saveGame 寫出的 merged 高於 submitted，當且僅當寫入前磁碟已高於
+ * 舊 baseline（已有未併入外部推進），單分頁不誤擋正常 WIN 清檔；
+ * 本分頁 saveGame 曾把他分頁高分 union 進磁碟時 disk 亦高於
+ * baseline，同樣跳過清檔——平行進度不該被自動清檔抹掉，方向安全。
  */
 export function hasUnincorporatedProgress(
   completed: ReadonlySet<string>, points: number, stage: 1 | 2 = 1,
@@ -324,7 +329,7 @@ export function hasUnincorporatedProgress(
   } catch { /* 讀取失敗不擋清檔 */ }
   const disk = loadSave();
   if (disk) {
-    if (disk.points > points) return true;
+    if (disk.points > (lastSubmitted?.points ?? points)) return true;
     for (const id of disk.completed) if (!completed.has(id)) return true;
   }
   try {
