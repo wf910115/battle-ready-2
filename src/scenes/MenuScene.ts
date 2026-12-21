@@ -138,10 +138,8 @@ export class MenuScene extends Phaser.Scene {
   // Director 以 reg 為錨縮放，origin+displaySize 等效）
   private static readonly SCORE_RECT: Record<string, [number, number]> = {
     'gui-items_graphic': [460, 100],
-    'gui-text_items_1': [361, 14], 'gui-text_items_2': [183, 11],
-    'gui-text_mission_1': [368, 11], 'gui-text_mission_2': [276, 11],
-    'gui-text_intro_02': [539, 14], 'gui-text_intro_03': [529, 14],
-    'gui-text_load_1': [422, 14], 'gui-text_load_2': [250, 14],
+    // text_* 一律原尺寸（2026-12-22 用戶回報第二行字變小：score rect
+    // 誤讀使 mission_2/items_2 被縮到約一半寬，移除拉伸）
   };
 
   private img(x: number, y: number, key: string): Phaser.GameObjects.Image | null {
@@ -196,16 +194,16 @@ export class MenuScene extends Phaser.Scene {
   private static readonly TEXT_FADE: Record<string,
     [[number, number], [number, number], [number, number]]> = {
     'gui-text_intro_01': [[567, 52], [567, 52], [582, 14]],
-    'gui-text_intro_02': [[526, 10], [526, 10], [539, 14]],
-    'gui-text_intro_03': [[523, 10], [523, 10], [529, 14]],
+    'gui-text_intro_02': [[526, 10], [526, 10], [537, 14]],
+    'gui-text_intro_03': [[523, 10], [523, 10], [581, 14]],
     'gui-text_intro_04': [[206, 10], [206, 10], [213, 14]],
-    'gui-text_mission_1': [[389, 23], [389, 23], [368, 11]],
-    'gui-text_mission_2': [[346, 10], [346, 10], [276, 11]],
+    'gui-text_mission_1': [[389, 23], [389, 23], [407, 11]],
+    'gui-text_mission_2': [[346, 10], [346, 10], [505, 14]],
     // text_mission_3 無異常 rect（全程 184x14）
-    'gui-text_items_1': [[351, 20], [351, 20], [361, 14]],
-    'gui-text_items_2': [[351, 20], [351, 20], [183, 11]],
-    'gui-text_load_1': [[413, 23], [413, 23], [422, 14]],
-    'gui-text_load_2': [[413, 23], [413, 23], [250, 14]],
+    'gui-text_items_1': [[351, 20], [351, 20], [240, 14]],
+    'gui-text_items_2': [[351, 20], [351, 20], [331, 14]],
+    'gui-text_load_1': [[413, 23], [413, 23], [418, 14]],
+    'gui-text_load_2': [[413, 23], [413, 23], [258, 14]],
   };
 
   /** score 文字 sprite 延遲加入（span 內 +N 幀，30fps）+ 8 幀 blend 淡入
