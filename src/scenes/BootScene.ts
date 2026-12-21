@@ -160,6 +160,12 @@ export function drainBootPending(scene: Phaser.Scene): void {
   if (!queued) return;
   if (!bootDrainArmed.has(scene)) {
     bootDrainArmed.add(scene);
+    // scene 為單例重用、LoaderPlugin.shutdown removeAllListeners：
+    // 不在 shutdown 清 WeakSet，第二次進入 loaderror 不再重掛、
+    // 失敗檔不寫 failedAt（靠 queuedAt 冷卻延遲重試）。scene events
+    // emitter 跨 shutdown 存活，once 守衛可安全登記
+    scene.events.once(Phaser.Scenes.Events.SHUTDOWN,
+      () => bootDrainArmed.delete(scene));
     scene.load.on('loaderror', (file: Phaser.Loader.File) => {
       const f = bootPending.find((p) => p.type === file.type && p.key === file.key);
       if (f) { f.failedAt = performance.now(); f.queuedAt = 0; }

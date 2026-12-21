@@ -526,6 +526,7 @@ export class GameScene extends Phaser.Scene {
   private pendingUntransform = false;
   private popupTransformKey = false;
   private pendingDeactivate = false;
+  private pendingWheelRelease = false; // 輪盤按住中開彈窗、放開 X 被吞的延遲放開
   private xPhysicallyDown = false; // popup 佇列執行時 X 是否仍按住
   private bgmUnlocked = false; // 瀏覽器自動播放：首次按鍵/載入畫面確認後才 startMusic
   private viewClock = 0;
@@ -642,14 +643,8 @@ export class GameScene extends Phaser.Scene {
     // （涵蓋 Menu drain 後快速進 Game、Menu list 被 shutdown 丟棄，
     // 與 Game 內 drain 檔掛住 25 秒後 evict 重 queue）；正常流程恆空
     drainBootPending(this);
-    if (bootPending.length) {
-      const recheck = (): void => {
-        if (!bootPending.length) return;
-        drainBootPending(this);
-        if (bootPending.length) this.afterMainFrames(750, recheck, true);
-      };
-      this.afterMainFrames(750, recheck, true);
-    }
+    // recheck 排程須在下方 mainFrame/frameQueue 重置之後，否則剛排的
+    // 750 幀週期 recheck 會被重置清掉、整場永不重試（第100輪修復）
     // scene 重用重置：原版每進 SCREEN_GAME new class_Game（1_95.ls:20），
     // 累積陣列/Map/Set 與狀態旗標一律歸零，不殘留上一場參照。
     // 例外：musicEnabled 刻意不重置——原版 g.musicEnabled 只在
@@ -676,7 +671,8 @@ export class GameScene extends Phaser.Scene {
     this.flashPopupWanted = null;
     this.popupClosing = false; this.popupInfoReady = false; this.markerLatch.clear();
     this.pendingUntransform = false; this.popupTransformKey = false;
-    this.pendingDeactivate = false; this.xPhysicallyDown = false;
+    this.pendingDeactivate = false; this.pendingWheelRelease = false;
+    this.xPhysicallyDown = false;
     this.screenObjs = []; this.screenWait = null; this.screenReady = false;
     this.screenIsWin = false; this.screenBracketUnsub = null;
     this.hbSegments = []; this.scoreDigits = []; this.scoreCommas = [];
@@ -702,6 +698,14 @@ export class GameScene extends Phaser.Scene {
     this.playerShadow = null; this.allFader = null; this.waterOverlay = null;
     this.exitManhole = null; this.viewCenter = null; this.viewClock = 0; this.playerClock = 0;
     this.stateSeq++; this.attackSeq++; // 取消上一場 afterFrames/attack age 回呼
+    if (bootPending.length) {
+      const recheck = (): void => {
+        if (!bootPending.length) return;
+        drainBootPending(this);
+        if (bootPending.length) this.afterMainFrames(750, recheck, true);
+      };
+      this.afterMainFrames(750, recheck, true);
+    }
     this.physics.world.setBounds(0, 0, WORLD_W, WORLD_H);
     // 地圖背景原圖 1600x1200 原尺寸不拉伸（覆蓋不同尺寸圖亦不拉伸）
     // map-* 改 lazy load（ensureModeAMap）非常駐，初始 key 不存在改
@@ -784,6 +788,11 @@ export class GameScene extends Phaser.Scene {
     this.player.getGameFrame = () => this.gameFrame; // 序列 startFrame 錨定（1_69.ls actionStartAt）
     // transformPlayer（1_158.ls）：變回小班時地面非 #normal -> 死亡而非變回
     this.transform.onIllegalUntransform = () => {
+      // CHANGE_LEVEL 淡出期（彈窗 accept 後延遲變回佇列在此執行）不判
+      // 非法地面死亡：變回序列反正被 load screen cancel，死亡排程卻會
+      // 以新 stateSeq 排進任務（BGM 淡出不重播、missionfail 橫幅、
+      // pendingBenRespawn 跨關使鎖定任務重生變回小班無法再變身）
+      if (this.worldFrozen || this.changeLevelPhase) return false;
       // transformPlayer 當下現算 getGroundType(player.pos)（1_158.ls:778），
       // 不讀 update 開頭快取：pending HIT 後退/敵人推擠可在快取後跨入
       // AIR/PHASE 格，快取仍 normal 會讓小班變回站在非法地面上
@@ -862,6 +871,10 @@ export class GameScene extends Phaser.Scene {
         if (this.popupTransformKey) {
           this.popupTransformKey = false;
           this.pendingDeactivate = true;
+        } else if (this.transform.wheelHeld) {
+          // 輪盤按住中彈窗開啟（現行 marker 路徑不可達、防線）：放開 X
+          // 不可被吞，延遲至關窗執行，否則 ROTATE 永續旋轉鎖定玩家
+          this.pendingWheelRelease = true;
         }
         return;
       }
@@ -884,7 +897,10 @@ export class GameScene extends Phaser.Scene {
       if (this.popupAlien && this.popupTransformKey) {
         this.popupTransformKey = false; this.pendingDeactivate = true;
       }
-      if (this.transform?.wheelHeld && !this.worldFrozen && !this.screenWait) {
+      if (this.popupAlien && this.transform?.wheelHeld) {
+        // 比照 keyup-X：彈窗後不直接選中變身，延遲關窗放開輪盤
+        this.pendingWheelRelease = true;
+      } else if (this.transform?.wheelHeld && !this.worldFrozen && !this.screenWait) {
         if (this.pendingPlayerAction === 'dead' && this.transform.hasSelection) this.consumePlayerPending(true);
         else this.transform.onXUp(this.time.now);
       } };
@@ -978,7 +994,8 @@ export class GameScene extends Phaser.Scene {
       this.ensurePickupAnims();
       // 以下皆 spawn/建置當下 exists 判定、遲到不補刷的常駐物件：
       // 血條格只在 bucket 改變時重繪，遲到圖到達強制重繪（-999 必不等）
-      if (key === 'omn_healthbar_on' || key === 'omn_healthbar_off') {
+      if (key === 'omn_healthbar_on' || key === 'omn_healthbar_off'
+        || key === 'hb-segment-full' || key === 'hb-segment-empty') {
         this.lastHealthBucket = -999;
       }
       // 常駐燈只在 setState 呼叫 updateLiteOpen，IDLE 期間遲到不亮
@@ -1023,6 +1040,57 @@ export class GameScene extends Phaser.Scene {
             t.setTexture(key).setVisible(true);
           }
         }
+      }
+      // 串流複合物件（終點燈/英雄牌/check/overlay/Boss 門/mission_hole）
+      // 生成當下缺圖整段缺席：只補缺件（見 repairLateStreamComposite）
+      this.repairLateStreamComposite(key);
+      // 串流/模式 A 占位物件（相撲卡/能量球/可破壞物/勳章/桶/木箱）
+      // 生成當下缺圖以占位圖生成：遲到圖到達就地換真圖（見該函式）
+      this.repairLateStreamPlaceholders(key);
+      // 敵人/Boss/拾取物影子生成當下缺圖無登記整場無影子：attachShadow
+      // 已登記 shadowW，遲到圖到達掃現存單位補建
+      if (key === 'obj-shadow_round') {
+        for (const grp of [this.enemies, this.collectibles, this.healOrbs]) {
+          grp?.getChildren().forEach((o) => {
+            const img = o as Phaser.GameObjects.Image;
+            const w = img.getData?.('shadowW') as number | undefined;
+            if (img.active && w && !img.getData('shadowImg')) this.attachShadow(img, w);
+          });
+        }
+      }
+      // 模式 A 大廳 terminal 本體/名稱標籤遲到補貼補建（勿重呼
+      // buildTerminals：原版大廳會誤銷毀標記底座；origin/tint 已就位）
+      if (key === 'core-terminal' && !this.levelData
+        && this.currentMap.id === 'lobby') {
+        for (const t of this.terminals.values()) {
+          if (t.texture.key === 'terminal') t.setTexture('core-terminal');
+        }
+      }
+      if (key.startsWith('omn_text_') && !this.levelData
+        && this.currentMap.id === 'lobby') {
+        const id = key.slice('omn_text_'.length);
+        const term = this.terminals.get(id === 'ripjaws' ? 'ripjaw' : id);
+        if (term && !this.terminalLabels.some((l) => l.x === term.x)) {
+          this.terminalLabels.push(
+            this.add.image(term.x, 318, key).setOrigin(0.5, 0).setDepth(301));
+        }
+      }
+      // 模式 A 任務關出口人孔蓋遲到補建（loadMap 同參數）
+      if (key === 'core-exit-manhole' && !this.levelData
+        && this.currentMap.id !== 'lobby') {
+        if (!this.exitManhole) {
+          this.exitManhole = this.add.image(0, 0, 'core-exit-manhole')
+            .setOrigin(0.5, 0.5).setDepth(-500);
+        }
+        this.exitManhole
+          .setPosition(this.currentMap.exit[0], this.currentMap.exit[1])
+          .setVisible(true);
+      }
+      // 錶面 badge 綠圓占位/缺圖隱藏：目前錶面圖遲到抵達補上
+      // （不可見時 TransformSystem 內守衛不誤顯示）
+      if (/^omn_(small|large|green|red|text)_/.test(key)) {
+        this.transform?.refreshBadgeLate(key);
+        this.transform?.refreshSelectionLate(key);
       }
     };
     this.textures.on('addtexture', onLateTexture);
@@ -1155,6 +1223,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private attachShadow(owner: Phaser.GameObjects.GameObject, w: number): void {
+    // 缺 obj-shadow_round 時仍登記寬度，遲到圖到達 onLateTexture 補建
+    // （玩家影子每幀補建自癒，敵人/Boss/拾取物無登記整場無影子）
+    (owner as Phaser.GameObjects.Image).setData?.('shadowW', w);
     const img = this.makeShadow(w);
     if (img) {
       this.shadows.push({ owner, img });
@@ -1970,6 +2041,7 @@ export class GameScene extends Phaser.Scene {
       for (const [bx, by] of this.currentMap.badges.slice(0, this.badgesPerMission)) {
         const b = this.collectibles.create(bx, by, this.textures.exists('badge') ? 'badge' : 'missing-placeholder') as Phaser.Physics.Arcade.Image;
         b.setOrigin(0.5, 1).setDepth(by); // badge 原圖 64x64 原尺寸不拉伸
+        b.setData('latePickup', 'badge'); // 占位遲到換圖登記
       }
       this.spawnPatrol(5);
       this.spawnBarrels(3);
@@ -1994,6 +2066,7 @@ export class GameScene extends Phaser.Scene {
       // 近戰判定讀 baseY（外星人/小班兩處）：未設為 NaN，distY=NaN 使
       // NaN>range 為 false，Y 相距多遠都隔空命中；比照串流可破壞物補齊
       barrel.baseX = x; barrel.baseY = y; barrel.broken = false;
+      barrel.setData('latePickup', 'core-barrel'); // 占位遲到換圖登記
       barrel.setOrigin(0.5, 1).setDepth(y);
       barrel.refreshBody();
       placed++;
@@ -2185,7 +2258,7 @@ export class GameScene extends Phaser.Scene {
       frames.forEach((key, i) => {
         this.fxAfter(i + 1, () => { // 爆炸桶幀序延後 1 幀（1_242/1_253.ls）
           if (!b.active) return;
-          if (key && this.textures.exists(key)) { b.setTexture(key).setVisible(true); this.applyBreakableReg(b); }
+          if (key && this.textures.exists(key)) { b.setTexture(key).setScale(1).setVisible(true); this.applyBreakableReg(b); }
           else b.setVisible(false);
         });
       });
@@ -2200,7 +2273,7 @@ export class GameScene extends Phaser.Scene {
     // （tile 中心 + offset，即 baseX, baseY - TILE_SIZE/2）
     this.playExplosion(def.effect ?? 'object', b.baseX, b.baseY - TILE_SIZE / 2, 40);
     if (def.persistent) {
-      if (def.after && this.textures.exists(def.after)) { b.setTexture(def.after); this.applyBreakableReg(b); }
+      if (def.after && this.textures.exists(def.after)) { b.setTexture(def.after).setScale(1); this.applyBreakableReg(b); }
       else { b.setVisible(false); b.setData('keepHidden', true); } // after 缺圖不留未破圖 stale（安全 fallback），pendingReveal 亦不可顯示；footprint 仍擋路
       b.disableBody(false, false); // 只停 body、保留 active：disableBody(true) 會清 active，延後寫 streamState 的守衛永不成立、離開回來重生未破刷分；after 圖留場景、footprint 仍擋路（1_242.ls）
       // STATE_BROKEN 首幀才寫 itemsState=#STATE_BROKEN（1_242.ls:80）：
@@ -2218,7 +2291,7 @@ export class GameScene extends Phaser.Scene {
     // hilite 延後 1 幀顯示、共 3 幀，finishBreak fxAfter(4)（1_242.ls:40-92）
     this.fxAfter(1, () => {
       if (!b.active) return;
-      if (def.hilite && this.textures.exists(def.hilite)) { b.setTexture(def.hilite); this.applyBreakableReg(b); }
+      if (def.hilite && this.textures.exists(def.hilite)) { b.setTexture(def.hilite).setScale(1); this.applyBreakableReg(b); }
       else b.setVisible(false); // hilite 缺圖不留完整圖 stale 至 finishBreak
     });
     this.fxAfter(4, () => this.finishBreak(b));
@@ -2248,6 +2321,7 @@ export class GameScene extends Phaser.Scene {
       if (key === 'energy_01' && this.anims.exists('energy-orb')) orb.play('energy-orb');
       this.setupPickup(orb as unknown as Phaser.Physics.Arcade.Image, x, oy, true); // launch()
       orb.setData('objSeq', this.objSeqCounter++); // addObject append 尾（1_158.ls）
+      orb.setData('latePickup', 'energy'); // 占位遲到換圖登記
       this.hidePendingSpawn(orb as unknown as Phaser.GameObjects.Image); // 生成幀不 update/不顯示
     }
   }
@@ -2425,7 +2499,7 @@ export class GameScene extends Phaser.Scene {
       bossY,
       useReal ? readyFrame : resolveStateTextureKey(this.textures, bossId, 'default'),
     ) as Enemy;
-    if (!useReal) boss.setDisplaySize(120, 160); // 占位圖 120x160 等比不拉伸
+    if (!useReal) boss.setDisplaySize(160 * boss.frame.width / boss.frame.height, 160); // 占位等比（missing-placeholder 32x32 亦不拉伸）
     boss.setOrigin(0.5, 1).setCollideWorldBounds(true);
     const bp = ENEMY_PARAMS.boss;
     boss.hp = bp.health; boss.maxHp = bp.health;
@@ -2584,7 +2658,7 @@ export class GameScene extends Phaser.Scene {
         useReal ? readyFrame : key,
       ) as Enemy;
       e.setOrigin(0.5, 1).setCollideWorldBounds(true);
-      if (!useReal) e.setDisplaySize(63, 84); // 占位圖 120x160 等比不拉伸
+      if (!useReal) e.setDisplaySize(84 * e.frame.width / e.frame.height, 84); // 占位等比（missing-placeholder 亦不拉伸）
       else this.setFrameOrigin(e);
       const prm = ENEMY_PARAMS[kind];
       e.hp = prm.health; e.maxHp = prm.health;
@@ -3859,7 +3933,14 @@ export class GameScene extends Phaser.Scene {
       else if (l.state !== 'idle' && !l.touched) l.state = 'idle';
       l.touched = false;
     }
-    if (openId && !this.popupAlien && !this.mission && !this.inBossLevel) {
+    // latch 只在碰撞當幀查 playerBusy，下一幀開窗前玩家可能已開輪盤/
+    // 吃致命傷/進倒數：開窗再查一次，彈窗不可蓋在輪盤/死亡序列上
+    // （gameFrame 凍結會停格死亡、ACCEPT 進任務 loadMap 滿血取消死亡）。
+    // 不開時 latch 已轉 inactive，玩家仍站標記上、busy 結束後碰撞
+    // 會重新 latch，不會永久遺失彈窗
+    if (openId && !this.popupAlien && !this.mission && !this.inBossLevel
+      && !this.player.busy && !this.transform.busy && !this.inputLocked()
+      && !this.pendingPlayerAction && this.player.hp > 0) {
       const a = this.stageAliens().find((al) => al.id === openId);
       if (a) this.openMissionPopup(a);
     }
@@ -4894,7 +4975,7 @@ export class GameScene extends Phaser.Scene {
     const key = resolveStateTextureKey(this.textures, eid, state as never);
     if (e.texture.key !== key) {
       e.setTexture(key);
-      if (e.isBoss) e.setDisplaySize(120, 160); else e.setDisplaySize(63, 84); // 等比
+      const ph = e.isBoss ? 160 : 84; e.setDisplaySize(ph * e.frame.width / e.frame.height, ph); // 占位等比
       e.setOrigin(0.5, 1);
     }
   }
@@ -5416,14 +5497,25 @@ export class GameScene extends Phaser.Scene {
    * 兩種模式都清掉敵人/勳章/子彈，終端機只在大廳顯示，玩家回到地圖起點。
    */
   private loadMap(id: string): void {
+    this.pendingBenRespawn = false; // 防呆：非法地面死亡旗標不跨關
     // 新 class_Game init 語意（prepareForceJump 先例）：hp<=0 帶進
     // 新關（結算/popup accept 撞致命傷）還原滿血，正常跨關血量延續不變
     if (this.player.hp <= 0) this.player.hp = this.player.maxHp;
     // 新 HUD health 初值 10、20 格建置全亮（1_73.ls:9-12,210-219）：bucket
     // 落在 10 時維持全亮怪癖，其餘由 updateHealthBar 依 bucket 改變重繪
     this.lastHealthBucket = 10;
-    if (this.textures.exists('omn_healthbar_on')) {
-      this.hbSegments.forEach((seg) => seg.setTexture('omn_healthbar_on').setVisible(true));
+    {
+      // omn 圖缺席時 hb fallback 亦須全亮重置（bucket 恰 10 時
+      // updateHealthBar 不重繪、會保留上一關圖案）；換圖重套 reg
+      // origin（遲到 omn 圖入 cache 後 loadMap 先於重繪，hb 圖
+      // origin 分數沿用會偏約 2.8px 至 bucket 改變）
+      const onKey = this.textures.exists('omn_healthbar_on')
+        ? 'omn_healthbar_on' : 'hb-segment-full';
+      this.hbSegments.forEach((seg) => {
+        if (this.textures.exists(onKey)) seg.setTexture(onKey);
+        seg.setVisible(this.textures.exists(onKey));
+        this.setRegOrigin(seg, 8, 8);
+      });
     }
     this.currentMap = MAPS[id];
     const levelID = LEVEL_BY_MAP[id];
@@ -5496,6 +5588,7 @@ export class GameScene extends Phaser.Scene {
             : this.textures.exists(obstacleKey) ? obstacleKey : 'obstacle-placeholder',
         ) as Phaser.Physics.Arcade.Image;
         ob.setOrigin(0.5, 1).setDepth(o.y);
+        ob.setData('latePickup', 'core-crate'); // 占位遲到換圖登記
         ob.refreshBody();
       });
     }
@@ -5725,7 +5818,7 @@ export class GameScene extends Phaser.Scene {
     const key = useReal ? readyFrame : resolveStateTextureKey(this.textures, enemyId, 'default');
     const e = this.enemies.create(x, y, key) as Enemy;
     e.setOrigin(0.5, 1).setCollideWorldBounds(true).setDepth(y);
-    if (!useReal) e.setDisplaySize(63, 84); // 占位圖 120x160 等比不拉伸
+    if (!useReal) e.setDisplaySize(84 * e.frame.width / e.frame.height, 84); // 占位等比（missing-placeholder 亦不拉伸）
     const prm = ENEMY_PARAMS[kind];
     e.hp = prm.health; e.maxHp = prm.health;
     e.charSpeed = prm.speed; e.charPower = prm.power;
@@ -5820,6 +5913,197 @@ export class GameScene extends Phaser.Scene {
     obj.destroy(); // despawnObject: o.kill()（1_158.ls:1175）
   }
 
+  /** 英雄牌靜電 overlay（spawn 與遲到圖補件共用，fx ticker 只註冊一份） */
+  private makeMarkerOverlay(x: number, y: number): Phaser.GameObjects.Image {
+    const ov = this.add.image(x + 0.5, y - 35.5, 'obj-mission_marker_static_overlay')
+      .setOrigin(0.5, 0.5).setDepth(y + 3).setAlpha(0.4);
+    // objects 域（fxFrame）：popup/wheel/CHANGE_LEVEL/載入凍結時
+    // fxFrame 不推進，alpha 自然停格（1_158.ls updateObjects）
+    const fx0 = this.fxFrame;
+    const unsub = this.onMainTick(() => {
+      if (!ov.active) { unsub(); return; }
+      const f = (this.fxFrame - fx0) % 4;
+      ov.setAlpha(f % 2 === 0 ? 0.4 : 0.2); // blend 153/204
+    });
+    return ov;
+  }
+
+  /**
+   * 串流複合物件遲到圖補件（Boot watchdog）：生成當下缺圖建空 group，
+   * 玩家停在 spawnRect 內差分不重觸發、整段缺席。掃 streamMeta
+   * （meta 存在即在 spawnRect 內）只補尚缺且圖已抵達的件、冪等；
+   * 勿 despawn+respawn（會重置 markerLatch/bossDoorMsgAt/footprint）。
+   */
+  /**
+   * 占位物件遲到換圖（Boot watchdog）：生成當下缺圖以占位圖生成者，
+   * 真圖入 cache 後就地換圖，玩家停在 spawnRect 內不必走出再回來
+   * despawn/respawn。種類由生成時 latePickup 登記（texture 無法反推
+   * 相撲卡/能量球）；可破壞物由 b.def 推導。降級 anim（缺幀以首幀
+   * 佔幀）已由 ensurePickupAnims 重建，播放中 sprite 引用舊 anim
+   * 物件須重播才換新版（保相位：age = fxFrame - pickupFx0）
+   */
+  private repairLateStreamPlaceholders(key: string): void {
+    const relevant = key.startsWith('obj-card_') || key === 'badge'
+      || key.startsWith('energy_') || key === 'core-orb-heal'
+      || key === 'core-barrel' || key === 'core-crate'
+      || key.startsWith('obj-bubble_') || key.startsWith('obj-');
+    if (!relevant) return;
+    const replay = (obj: Phaser.GameObjects.Image, anim: string, period: number) => {
+      if (!this.anims.exists(anim)) return;
+      const age = this.fxFrame - ((obj.getData('pickupFx0') as number) ?? this.fxFrame);
+      const spr = obj as unknown as Phaser.GameObjects.Sprite;
+      spr.play({ key: anim, startFrame: ((age % period) + period) % period });
+      if (obj.getData('pendingSpawn')) spr.anims.pause(); // reveal 時 resume
+    };
+    for (const grp of [this.collectibles, this.healOrbs]) {
+      for (const o of [...(grp?.getChildren() ?? [])]) {
+        const obj = o as Phaser.Physics.Arcade.Image;
+        if (!obj.active || obj.getData('pickedUp') || obj.getData('pendingDestroy')) continue;
+        const sk = obj.getData('streamKey') as string | undefined;
+        if (sk && this.streamObjs.get(sk) !== obj) continue; // 已移除登記者不換
+        const kind = obj.getData('latePickup') as string | undefined;
+        if (kind === 'sumo') {
+          if (this.textures.exists('obj-card_01')
+            && (obj.texture.key !== 'obj-card_01' || key.startsWith('obj-card_'))) {
+            obj.setTexture('obj-card_01').setScale(1).setOrigin(0.5, 0.5);
+            replay(obj, 'sumo-card', 105);
+          } else if (key === 'badge' && obj.texture.key === 'missing-placeholder') {
+            obj.setTexture('badge').setScale(1);
+          }
+        } else if (kind === 'energy') {
+          if (this.textures.exists('energy_01')
+            && (obj.texture.key !== 'energy_01' || key.startsWith('energy_'))) {
+            obj.setTexture('energy_01').setScale(1).setOrigin(0.5, 0.5);
+            replay(obj, 'energy-orb', 26);
+          } else if (key === 'core-orb-heal' && obj.texture.key === 'orb-heal') {
+            obj.setTexture('core-orb-heal').setScale(1);
+          }
+        } else if (kind === 'badge' && key === 'badge'
+          && obj.texture.key === 'missing-placeholder') {
+          obj.setTexture('badge').setScale(1); // origin (0.5,1) 維持不改
+        }
+      }
+    }
+    for (const o of [...(this.barrels?.getChildren() ?? [])]) {
+      const b = o as Breakable;
+      if (!b.active || b.getData('pendingDestroy')) continue;
+      if (b.getData('latePickup') === 'core-barrel' && key === 'core-barrel'
+        && b.texture.key === 'barrel') {
+        b.setTexture('core-barrel').setScale(1).refreshBody();
+        continue;
+      }
+      if (!b.def) continue;
+      if (!b.broken && b.def.key === key
+        && b.texture.key === 'missing-placeholder') {
+        // 清 footprint displaySize 的 scale 殘留是關鍵，否則真圖被拉伸
+        b.setTexture(b.def.key).setScale(1);
+        this.applyBreakableReg(b);
+        b.refreshBody();
+      } else if (b.broken && b.def.persistent && b.def.after === key
+        && b.getData('keepHidden')) {
+        b.setTexture(b.def.after).setScale(1);
+        this.applyBreakableReg(b);
+        b.setData('keepHidden', false);
+        b.setVisible(!b.getData('pendingSpawn'));
+        // 不 refreshBody：body 已 disableBody，勿重新啟用
+      }
+    }
+    if (key === 'core-crate') {
+      for (const o of [...(this.obstacleGroup?.getChildren() ?? [])]) {
+        const ob = o as Phaser.Physics.Arcade.Image;
+        if (ob.active && ob.getData('latePickup') === 'core-crate'
+          && ob.texture.key !== 'core-crate') {
+          ob.setTexture('core-crate').setScale(1).refreshBody();
+        }
+      }
+    }
+    if (key.startsWith('obj-bubble_') && this.anims.exists('underwater-bubbles')) {
+      for (const o of this.streamObjs.values()) {
+        const spr = o as Phaser.GameObjects.Sprite;
+        if (spr.active && spr.anims?.currentAnim?.key === 'underwater-bubbles') {
+          spr.play({ key: 'underwater-bubbles',
+            startFrame: spr.anims.currentFrame?.index ?? 0 });
+          if (spr.getData('pendingSpawn')) spr.anims.pause();
+        }
+      }
+    }
+  }
+
+  private repairLateStreamComposite(key: string): void {
+    const relevant = key.startsWith('obj-finish_light_')
+      || key.startsWith('obj-mission_marker') || key === 'obj-check'
+      || key.startsWith('obj-boss_door_') || key === 'obj-mission_hole';
+    if (!relevant) return;
+    for (const [k, meta] of this.streamMeta) {
+      if (this.pendingDestroy.has(k)) continue;
+      const { code, x, y } = meta;
+      if (code === TILE.MAP_FINISH) {
+        let group = this.streamGroups.get(k);
+        if (!group) { group = []; this.streamGroups.set(k, group); }
+        if (group.length === 0 && this.textures.exists('obj-finish_light_1')) {
+          for (const [dx, dy] of [[-55, -57.5], [55, -57.5], [-55, 57.5], [55, 57.5]] as const) {
+            group.push(this.add.sprite(x + dx, y + dy,
+              this.textures.exists('obj-finish_light_4')
+                ? 'obj-finish_light_4' : 'obj-finish_light_1')
+              .setOrigin(10 / 20, 8 / 18).setDepth(-500));
+          }
+        }
+        // 降級 anim 已由 ensurePickupAnims 重建：四燈一併重播同步相位
+        // （生成時 anim 不存在未 play、或播放中 sprite 引用舊 anim 物件）
+        if (key.startsWith('obj-finish_light_')
+          && group.length && this.anims.exists('finish-lights')) {
+          group.forEach((o) => (o as Phaser.GameObjects.Sprite).play('finish-lights'));
+        }
+      } else if (code >= TILE.MISSION_01 && code <= 11 && meta.heroId) {
+        if (k.startsWith('modeA-')) continue; // 模式 A 標記為 terminal 本體、無 group
+        let group = this.streamGroups.get(k);
+        if (!group) { group = []; this.streamGroups.set(k, group); }
+        const have = new Set(group.map(
+          (o) => (o as Phaser.GameObjects.Image).texture?.key));
+        const markerKey = `obj-mission_marker_${meta.heroId === 'greymatter' ? 'graymatter' : meta.heroId}`;
+        if (!have.has(markerKey) && this.textures.exists(markerKey)) {
+          group.push(this.add.image(x + 0.5, y - 35.5, markerKey)
+            .setOrigin(0.5, 0.5).setDepth(y + 1));
+        }
+        if (!have.has('obj-check') && this.completed.has(meta.heroId)
+          && this.textures.exists('obj-check')) {
+          group.push(this.add.image(x + 1.5, y - 34.5, 'obj-check')
+            .setOrigin(0.5, 0.5).setDepth(y + 2).setAlpha(0.65));
+        }
+        if (!have.has('obj-mission_marker_static_overlay')
+          && this.textures.exists('obj-mission_marker_static_overlay')) {
+          group.push(this.makeMarkerOverlay(x, y));
+        }
+      } else if (code === TILE.MISSION_BOSS) {
+        const allDone = this.stageAliens().every((a) => this.completed.has(a.id));
+        const doorKey = allDone ? 'obj-boss_door_02' : 'obj-boss_door_01';
+        if (!this.textures.exists(doorKey)) continue;
+        const doorReg = BREAKABLE_REG[doorKey];
+        if (k === 'modeA-boss-door') {
+          if (!this.levelObjects.some(
+            (o) => (o as Phaser.GameObjects.Image).texture?.key === doorKey)) {
+            this.levelObjects.push(this.add.image(x, y - 24, doorKey)
+              .setOrigin(doorReg[0], doorReg[1]).setDepth(y));
+          }
+        } else {
+          let group = this.streamGroups.get(k);
+          if (!group) { group = []; this.streamGroups.set(k, group); }
+          if (group.length === 0) {
+            group.push(this.add.image(x, y - 24, doorKey)
+              .setOrigin(doorReg[0], doorReg[1]).setDepth(y));
+          }
+        }
+      } else if (code === TILE.MISSION_HOLE) {
+        let group = this.streamGroups.get(k);
+        if (!group) { group = []; this.streamGroups.set(k, group); }
+        if (group.length === 0 && this.textures.exists('obj-mission_hole')) {
+          group.push(this.add.image(x, y, 'obj-mission_hole')
+            .setOrigin(0.5, 0.5).setDepth(-500));
+        }
+      }
+    }
+  }
+
   /** spawnObject（1_158.ls:1113-1172）分派：拾取物/敵人/可破壞物 */
   private spawnStreamItem(
     tx: number, ty: number, code: number, state: 'default' | 'broken',
@@ -5882,17 +6166,7 @@ export class GameScene extends Phaser.Scene {
           );
         }
         if (this.textures.exists('obj-mission_marker_static_overlay')) {
-          const ov = this.add.image(x + 0.5, y - 35.5, 'obj-mission_marker_static_overlay')
-            .setOrigin(0.5, 0.5).setDepth(y + 3).setAlpha(0.4);
-          group.push(ov);
-          // objects 域（fxFrame）：popup/wheel/CHANGE_LEVEL/載入凍結時
-          // fxFrame 不推進，alpha 自然停格（1_158.ls updateObjects）
-          const fx0 = this.fxFrame;
-          const unsub = this.onMainTick(() => {
-            if (!ov.active) { unsub(); return; }
-            const f = (this.fxFrame - fx0) % 4;
-            ov.setAlpha(f % 2 === 0 ? 0.4 : 0.2); // blend 153/204
-          });
+          group.push(this.makeMarkerOverlay(x, y));
         }
       }
       this.streamGroups.set(key, group);
@@ -5938,6 +6212,7 @@ export class GameScene extends Phaser.Scene {
       this.hidePendingSpawn(b);
       b.setData('streamKey', key);
       b.setData('objSeq', this.streamSeq.get(key) ?? 0);
+      b.setData('latePickup', 'sumo'); // 占位遲到換圖登記（texture 無法反推種類）
       (b.body as Phaser.Physics.Arcade.Body).setAllowGravity(false);
       this.streamObjs.set(key, b);
       return;
@@ -5950,6 +6225,7 @@ export class GameScene extends Phaser.Scene {
       this.hidePendingSpawn(orb);
       orb.setData('streamKey', key);
       orb.setData('objSeq', this.streamSeq.get(key) ?? 0);
+      orb.setData('latePickup', 'energy'); // 占位遲到換圖登記
       if (k === 'energy_01' && this.anims.exists('energy-orb')) {
         (orb as unknown as Phaser.GameObjects.Sprite).play('energy-orb');
       }
@@ -6033,7 +6309,7 @@ export class GameScene extends Phaser.Scene {
     if (state === 'broken') {
       // setState(#STATE_BROKEN)（1_158.ls:1167-1171）：after 圖、footprint 已重標
       b.broken = true;
-      if (def.after && this.textures.exists(def.after)) { b.setTexture(def.after); this.applyBreakableReg(b); }
+      if (def.after && this.textures.exists(def.after)) { b.setTexture(def.after).setScale(1); this.applyBreakableReg(b); }
       else { b.setVisible(false); b.setData('keepHidden', true); } // after 缺圖不留未破圖 stale（安全 fallback），pendingReveal 亦不可顯示
       b.disableBody(false, false); // 同上保留 active（broken 重生語意一致）
     }
@@ -6189,6 +6465,7 @@ export class GameScene extends Phaser.Scene {
         .setScrollFactor(0)
         .setDepth(9102);
       this.setRegOrigin(seg, 8, 8);
+      seg.setVisible(this.textures.exists(seg.texture.key)); // 兩圖皆缺不露 __MISSING 棋盤，遲到圖由 onLate 失效 bucket 補繪
       this.hbSegments.push(seg);
     }
     this.dialIcon = this.add
@@ -6257,13 +6534,21 @@ export class GameScene extends Phaser.Scene {
     // 大錶面 omn_large_* 只在按住 X 輪換時由 TransformSystem 顯示）
     const dialKey = this.player.form ? `omn_small_${this.player.form.id}` : 'omn_small_ben';
     // 原版單一 bgOverlay：badge 顯示時常駐小錶面隱藏，不從透明區透出（1_147.ls:66）
-    this.dialIcon.setVisible(!this.transform.badgeVisible && this.textures.exists(dialKey));
-    if (this.textures.exists(dialKey) && this.dialIcon.texture.key !== dialKey) {
-      this.dialIcon.setTexture(dialKey);
+    // omn_small 缺圖時 hb-watch fallback 亦顯示（原 visible 只認 omn_small，
+    // fallback 建置後下一幀即被隱藏、形同虛設）；真圖遲到自動換上
+    const dialShowKey = this.textures.exists(dialKey) ? dialKey
+      : this.textures.exists('hb-watch') ? 'hb-watch' : null;
+    this.dialIcon.setVisible(!this.transform.badgeVisible && dialShowKey !== null);
+    if (dialShowKey && this.dialIcon.texture.key !== dialShowKey) {
+      const dialKey2 = dialShowKey;
+      this.dialIcon.setTexture(dialKey2);
       this.setRegOrigin(this.dialIcon, 36, 36);
-      const frame = this.textures.getFrame(dialKey);
+      const frame = this.textures.getFrame(dialKey2);
       const sx = this.scale.width / 600;
-      this.dialIcon.setDisplaySize(frame.width * sx, frame.height * sx);
+      // hb-watch 原圖 96x96、建置時固定縮 73x73 與小錶面同尺寸；
+      // 切換時用 frame 原尺寸會使中央錶盤跳成 96px
+      if (dialKey2 === 'hb-watch') this.dialIcon.setDisplaySize(73 * sx, 73 * sx);
+      else this.dialIcon.setDisplaySize(frame.width * sx, frame.height * sx);
     }
   }
 
@@ -6461,7 +6746,7 @@ export class GameScene extends Phaser.Scene {
     this.popupClosing = false;
     this.popupInfoReady = false;
     this.pendingUntransform = false; this.popupTransformKey = false;
-    this.pendingDeactivate = false;
+    this.pendingDeactivate = false; this.pendingWheelRelease = false;
     this.player.stopMoving(true); // showMissionPopup 不動玩家 action（1_158.ls:1604-1629）
     const img = (x: number, y: number, key: string, depth: number) => {
       const [ux, uy] = this.ui(x, y);
@@ -6612,9 +6897,10 @@ export class GameScene extends Phaser.Scene {
     const untransform = !silent && this.pendingUntransform;
     const transformKey = !silent && this.popupTransformKey;
     const deactivate = !silent && this.pendingDeactivate;
+    const wheelRelease = !silent && this.pendingWheelRelease;
     this.pendingUntransform = false; this.popupTransformKey = false;
-    this.pendingDeactivate = false;
-    if (untransform || transformKey || deactivate) {
+    this.pendingDeactivate = false; this.pendingWheelRelease = false;
+    if (untransform || transformKey || deactivate || wheelRelease) {
       this.afterMainFrames(1, () => {
         if (untransform) {
           // 同 keydown-X 外星人分支：pending HIT 先消費 age1 再變回；
@@ -6641,6 +6927,12 @@ export class GameScene extends Phaser.Scene {
           }
         }
         if (deactivate) this.transform.playDeactivate();
+        // accept/密技路徑 changeLevel 會清輪盤、丟棄即可；cancel 才放開。
+        // 關窗前又重按住 X（xPhysicallyDown）保留輪盤，之後放開走正常 onXUp
+        if (wheelRelease && !this.xPhysicallyDown && !this.changeLevelPhase
+          && !this.screenWait && !this.mission) {
+          this.transform.onXUp(this.time.now);
+        }
       }, true);
     }
   }

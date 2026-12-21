@@ -95,8 +95,10 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     // 尺寸條件涵蓋日後 stage2 英雄占位 <id>_run_1/run_2（120x160 占位
     // 畫布，characters 內該尺寸全為占位狀態圖、無真影格命中）；不可把
     // 正則擴成通用 _run_[12]$，heatblast/xlr8 等該尾綴是真影格
+    // 不可加通用 _(...|attack)$：ghostfreak_r/l_attack 為真影格（87x82/80），
+    // 會被誤判占位縮至 displayHeight；占位 _default/_hurt/_attack 本就不符
+    // native 規則、小班占位已由 ben_ 專屬 regex 涵蓋
     const placeholder = /^ben_(default|run_[12]|hurt|attack)$/.test(key)
-      || /_(default|hurt|attack)$/.test(key)
       || (this.width === 120 && this.height === 160);
     const native = !placeholder && (key.startsWith('ben_') || /_(r|l)_/.test(key)
       || key.endsWith('_green')

@@ -385,6 +385,7 @@ export class TransformSystem {
       case OmnitrixState.STATE_TRANSFORMED:
         this.updateLiteOpen(false);
         this.liteSelect.setVisible(false);
+        this.badgeWantedVisible = false;
         this.badge.setVisible(false); // 小錶面由 GameScene dialIcon 常駐呈現
         this.wheelText.setVisible(false);
         this.hideGreenBg();
@@ -406,6 +407,10 @@ export class TransformSystem {
         // 第一次選中（age mod15=1）前 charName 仍 ben，不殘留上一位英雄名
         if (this.scene.textures.exists('omn_text_ben')) {
           this.wheelText.setTexture('omn_text_ben');
+          // 上次英雄名 origin (48/96,5/11) 不沿用到 ben 圖（101x15，
+          // reg (48,7)），否則首次 showSelection 前名稱偏約 2.5px
+          const f = this.scene.textures.getFrame('omn_text_ben');
+          if (f && f.width > 0) this.wheelText.setOrigin(48 / f.width, 7 / f.height);
         }
         this.wheelText.setVisible(this.scene.textures.exists('omn_text_ben'));
         break;
@@ -437,6 +442,15 @@ export class TransformSystem {
       case OmnitrixState.STATE_DEACTIVATE:
         this.updateLiteOpen(false);
         this.liteSelect.setVisible(false);
+        // ACTIVATE 取消路徑（輕點 X）：ACTIVATE init 已隱藏 wheelText、
+        // hbName 又因 nameOverlayActive 隱藏，名稱區空白至 IDLE；補顯 ben 名。
+        // TIME_UP 來者 wheelText 可見英雄名，不受影響
+        if (!this.wheelText.visible && this.scene.textures.exists('omn_text_ben')) {
+          this.wheelText.setTexture('omn_text_ben');
+          const f = this.scene.textures.getFrame('omn_text_ben');
+          if (f && f.width > 0) this.wheelText.setOrigin(48 / f.width, 7 / f.height);
+          this.wheelText.setVisible(true);
+        }
         // charName 不改：英雄名保留至 IDLE 才換 ben（1_147.ls；age>=5 轉換補償同步 init，closing_4 呈現一幀）
         this.hideGreenBg();
         // init bg 維持前一狀態（紅/大錶面）；age1~4 才 closing_1~4（1_147.ls）
@@ -589,7 +603,35 @@ export class TransformSystem {
     });
   }
 
+  private lastBadgeKey = '';
+  private badgeWantedVisible = false; // setBadgeKey 設 true、IDLE/TRANSFORMED 設 false
+
+  /** 遲到圖補刷：建構缺圖綠圓占位/缺圖隱藏的 badge，目前錶面圖
+   *  抵達時重套；不可見（IDLE 由 dialIcon 呈現）勿呼叫會誤顯示 */
+  refreshBadgeLate(key: string): void {
+    // 不可查 badge.visible：缺圖時 setBadgeKey 正是把 badge 設不可見，
+    // 查 visible 會使 Image 路徑永不補刷（綠圓占位可見才補得到）
+    if (key === this.lastBadgeKey && this.badgeWantedVisible) this.setBadgeKey(key);
+  }
+
+  /** ROTATE 名稱字圖/選中指標缺圖隱藏：遲到抵達重跑 showSelection，
+   *  不必等下次切換（15 幀）；尚未選中時 ben 名同理補顯 */
+  refreshSelectionLate(key: string): void {
+    if (this.state !== OmnitrixState.STATE_ROTATE) return;
+    if (key.startsWith('omn_text_') || key.startsWith('omn_large_lite_select_')) {
+      if (this.selected >= 0) this.showSelection();
+      else if (key === 'omn_text_ben' && this.scene.textures.exists(key)) {
+        this.wheelText.setTexture(key);
+        const f = this.scene.textures.getFrame(key);
+        if (f && f.width > 0) this.wheelText.setOrigin(48 / f.width, 7 / f.height);
+        this.wheelText.setVisible(true);
+      }
+    }
+  }
+
   private setBadgeKey(key: string): void {
+    this.lastBadgeKey = key;
+    this.badgeWantedVisible = true;
     // 遲到圖升級：建構時缺圖的綠圓占位，真圖入 cache 後換 Image（watchdog）
     if (!(this.badge instanceof Phaser.GameObjects.Image) && this.scene.textures.exists(key)) {
       const vis = this.badge.visible;
