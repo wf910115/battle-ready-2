@@ -65,6 +65,19 @@ export function forgetGameTextureInFlight(key: string): void {
   mapInFlight.delete(key);
 }
 
+/** Menu create 無條件清 Game 專用圖集全部 in-flight 記錄：在 Menu
+ *  期間載入失敗者，Game 的 loaderror listener 已被 LoaderPlugin
+ *  shutdown 清掉、記錄無人清，重進 Game 被 stall 守衛擋重載最長
+ *  25 秒（第118輪）。快速重進可能重複 queue 一份，取捨同抵達即移除 */
+export function forgetAllGameTextureInFlight(): void {
+  for (const k of [...flashInFlight.keys()]) {
+    if (k === 'flash-win_screen' || k.startsWith('flash-popup-')) flashInFlight.delete(k);
+  }
+  for (const k of [...mapInFlight.keys()]) {
+    if (k.startsWith('map-')) mapInFlight.delete(k);
+  }
+}
+
 const WORLD_W = 1600;
 const WORLD_H = 1200;
 
@@ -1439,7 +1452,7 @@ export class GameScene extends Phaser.Scene {
     // 拾取只經 updateCollisions（PLAY/PLAYER_DEAD/結算，1_158.ls:953-960）；
     // popup/INTRO/COUNTDOWN/CHANGE_LEVEL/載入畫面由呼叫端守衛涵蓋，
     // 結算期靠 actionState='victory' 擋（currAction=VICTORY，1_256/1_69.ls）
-    if (obj.getData('pickedUp')) return false;
+    if (!obj.active || obj.getData('pickedUp')) return false; // 已銷毀（stage 翻轉 loadMap 後舊快照）不可結算
     if (obj.getData('pendingSpawn') || obj.getData('pendingDestroy')) return false;
     // collide touched 橢圓（size 10）；以地面 basePos 判定，非浮動顯示位置
     const bx = (obj.getData('baseX') as number | undefined) ?? obj.x;
@@ -4242,8 +4255,18 @@ export class GameScene extends Phaser.Scene {
           // 清檔後以 stale 全破複本繞過門檻（或他分頁全破誤報 bosslocked）。
           // 變身中不強制（型態與新 stage 不一致），改以 stale 擋門；
           // stage 翻轉已 loadMap 傳送回起點，本幀不開門、不吃冷卻。
+          // storage 事件漏接的他分頁推進：resync 無旗標只查 epoch、
+          // 推進不改 epoch 會回 null 誤報 bosslocked（第118輪）；
+          // 觸門前以磁碟比對補設 progress 旗標再同步
+          if (!this.transform.transformed && !this.player.form && !this.transform.busy
+            && hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
+            noteExternalProgress();
+          }
           const flipped = !this.transform.transformed && !this.player.form
             && !this.transform.busy && this.applyLobbyResync();
+          // stage 翻轉已 loadMap 銷毀舊串流物件並傳送回起點：本幀
+          // objects 快照迴圈須中斷，免舊 marker/pickup 以新位置判定
+          if (flipped) break;
           if (!flipped) {
           this.bossDoorMsgAt = this.gameFrame - this.levelStartFrame;
           if (!isStaleLineage()
@@ -4662,6 +4685,7 @@ export class GameScene extends Phaser.Scene {
   private applyLobbyResync(): boolean {
     const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
     if (!sess) return false;
+    this.bossDoorMsgAt = 0; // 外部進度已套用：變身中 stale 擋門吃的 300f 冷卻一併解除
     const prevStage = this.stage;
     this.completed = new Set(sess.completed);
     this.score = sess.points;
@@ -5806,8 +5830,11 @@ export class GameScene extends Phaser.Scene {
         // age>=6 補播：音檔遲到不整段 spin 無 loop（旗標於進 spinStart 重置）
         if (age >= 6 && !e.getData('bossSpinSoundStarted')
           && this.cache.audio.exists('boss_spin')) {
-          e.setData('bossSpinSoundStarted', true);
-          audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true); // member loop（1_139.ls spin 2-7 秒、wav 僅 0.4 秒）
+          // 先播後設旗標：8 聲道全滿 playSound 回 0 時下一幀重試，
+          // 不整段 spin 無 loop 音（同第112輪 intro 補播）
+          if (audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true)) {
+            e.setData('bossSpinSoundStarted', true); // member loop（1_139.ls spin 2-7 秒、wav 僅 0.4 秒）
+          }
         }
         // whirl 生成後每幀跟隨 pos+(0,20) 且 Dir 反轉，START 期間亦然（1_377.ls）
         const whirl0 = e.getData('whirl') as Phaser.GameObjects.Image | undefined;
@@ -5833,8 +5860,9 @@ export class GameScene extends Phaser.Scene {
           e.setData('whirlFlip', e.flipX); // 下方每幀反轉後首幀 !flipX
         }
         if (!e.getData('bossSpinSoundStarted') && this.cache.audio.exists('boss_spin')) {
-          e.setData('bossSpinSoundStarted', true);
-          audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true);
+          if (audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true)) {
+            e.setData('bossSpinSoundStarted', true); // 先播後設旗標，聲道全滿下一幀重試
+          }
         }
         const whirl = e.getData('whirl') as Phaser.GameObjects.Image | undefined;
         let vx = e.bossVelX ?? 0;

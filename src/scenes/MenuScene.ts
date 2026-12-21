@@ -3,7 +3,7 @@ import { clearSave, resetSession } from '../systems/SaveManager';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { FLASH_INTRO_ANIM, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, queuedLoaderFile } from './BootScene';
-import { forgetGameTextureInFlight } from './GameScene';
+import { forgetAllGameTextureInFlight, forgetGameTextureInFlight } from './GameScene';
 
 /**
  * 進入遊戲前畫面（原版 class_Screen_*，game.dcr 反編譯 1_80/94/96/97/99/303/304/306.ls）
@@ -127,6 +127,7 @@ export class MenuScene extends Phaser.Scene {
       forgetGameTextureInFlight(key);
     };
     for (const k of this.textures.getTextureKeys()) evictGameOnly(k);
+    forgetAllGameTextureInFlight(); // Menu 期間失敗的 in-flight 記錄一併清（第118輪）
     this.textures.on('addtexture', evictGameOnly);
     this.events.once('shutdown', () => this.textures.off('addtexture', evictGameOnly));
     this.input.keyboard!.on('keydown', (e: KeyboardEvent) => {
