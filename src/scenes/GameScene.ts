@@ -6985,6 +6985,12 @@ export class GameScene extends Phaser.Scene {
       // INFO 第 2 幀 goToFrame(英雄 label) + play，180f 循環播放（2026-12-22 用戶要求 loop）；
       // 圖集缺檔 fallback 英雄圖原尺寸
       const [ax, ay] = this.ui(300, 136);
+      this.popupObjs = this.popupObjs.filter((o) => {
+        const dup = o instanceof Phaser.GameObjects.Image
+          && o.texture.key.startsWith('flash-popup-');
+        if (dup) o.destroy();
+        return !dup;
+      });
       const flash = FLASH_POPUP[a.id]
         ? playFlashAnim(this, ax, ay, `flash-popup-${a.id}`, FLASH_POPUP[a.id],
           { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: true, origin: [247 / 495, 110 / 220],

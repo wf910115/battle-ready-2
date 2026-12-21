@@ -68,6 +68,8 @@ export function playFlashAnim(
   // 注入 main 域 ticker/排程，popup/載入期間照跑、卡頓慢放不跳幀；
   // 不提供牆鐘 fallback（漏傳 driver 靜默退回牆鐘違反 tempo 語意）
   const start = () => {
+    if (img.getData('flashStarted')) return; // 防重複註冊 ticker 雙驅動跳幀
+    img.setData('flashStarted', true);
     let stop: () => void = () => {};
     const step = () => {
       if (!img.active) { stop(); return; }
