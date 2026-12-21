@@ -1000,6 +1000,7 @@ export class GameScene extends Phaser.Scene {
       }
       // 常駐燈只在 setState 呼叫 updateLiteOpen，IDLE 期間遲到不亮
       if (key.includes('_lite_open_')) this.transform?.refreshLiteOpen();
+      if (key === 'hud_fader_black') this.ensureAllFader(); // 淡幕物件先建好，進行中 allFade 由 updateHudTimers 套 alpha
       // 模式 A 整張地圖圖遲到：目前地圖即補上（原版關卡 levelData 非空不碰）
       if (!this.levelData && key === `map-${this.currentMap.id}`) {
         this.mapBg.setTexture(key).setVisible(true);
@@ -1054,7 +1055,11 @@ export class GameScene extends Phaser.Scene {
           grp?.getChildren().forEach((o) => {
             const img = o as Phaser.GameObjects.Image;
             const w = img.getData?.('shadowW') as number | undefined;
-            if (img.active && w && !img.getData('shadowImg')) this.attachShadow(img, w);
+            // pickedUp 閃爍中/pendingDestroy 不補影子（本體隱藏幀影子獨自浮現）
+            if (img.active && w && !img.getData('shadowImg')
+              && !img.getData('pickedUp') && !img.getData('pendingDestroy')) {
+              this.attachShadow(img, w);
+            }
           });
         }
       }
@@ -1223,6 +1228,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   private attachShadow(owner: Phaser.GameObjects.GameObject, w: number): void {
+    // 冪等：已有存活影子不疊第二份（舊影子成孤兒、alpha 疊加變深）
+    const old = (owner as Phaser.GameObjects.Image).getData?.('shadowImg') as
+      Phaser.GameObjects.Image | undefined;
+    if (old?.active) return;
+    if (old) this.shadows = this.shadows.filter((sh) => sh.img !== old);
     // 缺 obj-shadow_round 時仍登記寬度，遲到圖到達 onLateTexture 補建
     // （玩家影子每幀補建自癒，敵人/Boss/拾取物無登記整場無影子）
     (owner as Phaser.GameObjects.Image).setData?.('shadowW', w);
@@ -1350,18 +1360,20 @@ export class GameScene extends Phaser.Scene {
 
   /** fadeAllFromBlack(20)（1_73.ls）：allFader rect 600x400、blend 100->0 共 20 幀 */
   private fadeAllFromBlack(frames = 20): void {
-    if (!this.ensureAllFader() || !this.allFader) return;
+    // 缺圖也登記 allFade：圖在淡幕窗口內遲到抵達時 updateHudTimers
+    // 補建並套正確中途 alpha，整段淡幕不缺席
+    this.ensureAllFader();
     // 逐幀步進 blend 100->95->...->0（1_73.ls updateAllFade 由 HUD.update
     // 推進）：gameFrame 索引式，popup/載入凍結、CHANGE_LEVEL 照跑自動成立；
     // 新 fade 直接覆寫 allFade（單一 allFadeDelta 語意）
-    this.allFader.setVisible(true).setAlpha(1);
+    this.allFader?.setVisible(true).setAlpha(1);
     this.allFade = { startFrame: this.gameFrame, frames, toBlack: false };
   }
 
   /** fadeAllToBlack(frames)（1_73.ls）：allFader blend 0->100 共 frames 幀 */
   private fadeAllToBlack(frames = 10): void {
-    if (!this.ensureAllFader() || !this.allFader) return;
-    this.allFader.setVisible(true).setAlpha(0);
+    this.ensureAllFader(); // 缺圖也登記，遲到補建（同 fadeAllFromBlack）
+    this.allFader?.setVisible(true).setAlpha(0);
     this.allFade = { startFrame: this.gameFrame, frames, toBlack: true };
   }
 
@@ -1374,15 +1386,18 @@ export class GameScene extends Phaser.Scene {
         this.msgState.apply(f);
       }
     }
-    if (this.allFade && this.allFader) {
+    if (this.allFade) {
       const i = this.gameFrame - this.allFade.startFrame;
-      if (!this.allFader.active || i > this.allFade.frames) {
+      this.ensureAllFader(); // 遲到圖窗口內抵達補建
+      if (i > this.allFade.frames) {
         // 多步補幀跳過終點時先補 alpha 到位，免淡黑停在 0.95 透光
-        if (this.allFader.active) this.allFader.setAlpha(this.allFade.toBlack ? 1 : 0);
-        if (!this.allFade.toBlack) this.allFader.setVisible(false);
+        if (this.allFader?.active) {
+          this.allFader.setAlpha(this.allFade.toBlack ? 1 : 0);
+          if (!this.allFade.toBlack) this.allFader.setVisible(false);
+        }
         this.allFade = null;
-      } else if (i > 0) {
-        this.allFader.setAlpha(this.allFade.toBlack
+      } else if (this.allFader?.active) {
+        this.allFader.setVisible(true).setAlpha(this.allFade.toBlack
           ? i / this.allFade.frames : 1 - i / this.allFade.frames);
       }
     }
@@ -2041,6 +2056,7 @@ export class GameScene extends Phaser.Scene {
       for (const [bx, by] of this.currentMap.badges.slice(0, this.badgesPerMission)) {
         const b = this.collectibles.create(bx, by, this.textures.exists('badge') ? 'badge' : 'missing-placeholder') as Phaser.Physics.Arcade.Image;
         b.setOrigin(0.5, 1).setDepth(by); // badge 原圖 64x64 原尺寸不拉伸
+        this.setupPickup(b, bx, by); // 影子/浮動相位/basePos 與串流版一致
         b.setData('latePickup', 'badge'); // 占位遲到換圖登記
       }
       this.spawnPatrol(5);
@@ -2526,6 +2542,7 @@ export class GameScene extends Phaser.Scene {
    */
   private bossDeathSequence(e: Enemy): void {
     e.aiDead = true;
+    e.setAlpha(1); // PHASE 格死亡 paint 跳過 aiDead，0.3 殘留至 age61 淡出會亮度突跳
     // dead 序列 70 幀（1_135.ls boss_hit/boss_hit_pink 交替閃爍）
     e.animAction = undefined;
     const seq = this.stateSeq;
@@ -2583,6 +2600,7 @@ export class GameScene extends Phaser.Scene {
     this.pendingBenRespawn = false; this.transform.shadowFormId = null;
     this.worldFrozen = false; this.changeLevelPhase = false; // 同 completeMission
     this.inputLockFrame = 0; // 同 completeMission：清 changeLevel 99999 鎖
+    this.allFade = null; this.allFader?.setVisible(false); // 同 completeMission：WINNER retrigger 黑幕不蓋重啟結算期
     this.winGameStarted = true;
     audioMgr(this).stopSound('boss_spin'); // spin action stop（1_139.ls）
     this.bossActive = false;
@@ -3165,6 +3183,7 @@ export class GameScene extends Phaser.Scene {
       // 死亡動作：minion age10 bot_electriczap vol50、30f 結束；
       // bugbot/nosebot age13 explosion1 vol80、15f；largebugbot/mechbot/flying age13 explosion4 vol80、15f
       e.aiDead = true;
+      e.setAlpha(1); // PHASE 格死亡 paint 跳過 aiDead，alpha 0.3 殘留整個死亡序列
       e.setData('deadFrame', this.gameFrame);
       e.setVelocity(0, 0);
       (e.body as Phaser.Physics.Arcade.Body).enable = false;
@@ -4248,9 +4267,9 @@ export class GameScene extends Phaser.Scene {
   update(time: number, delta: number): void {
     // 多分頁外部清檔即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
     // 載入期間不碰複本，pending 保留、回大廳自動生效；期間 saveGame
-    // 已由 SaveManager delta 模式保護）。同 stage 不 buildTerminals/loadMap：
-    // 標記 check/Boss 門圖視覺待串流重生或換圖刷新，資料與解鎖判定
-    // 立即正確；左上完成數與分數數字每幀自動跟隨。
+    // 已由 SaveManager delta 模式保護）。同 stage 不 buildTerminals/loadMap，
+    // 改 refreshLobbyCompositeVisuals 就地刷新 check/Boss 門/終端機 tint；
+    // 左上完成數與分數數字每幀自動跟隨。
     if (this.currentMap.kind === 'lobby' && !this.mission && !this.inBossLevel
       && !this.settlingMission && !this.popupAlien && !this.screenWait
       && !this.worldFrozen && !this.changeLevelPhase
@@ -4271,6 +4290,7 @@ export class GameScene extends Phaser.Scene {
         // 重建，否則 stage2 名單落地後 markerUpdate 查不到 openId/開舊英雄；
         // 同 stage 一般 resync 不重建、不重置玩家位置
         if (sess.stage !== prevStage) { this.buildTerminals(); this.loadMap('lobby'); }
+        else this.refreshLobbyCompositeVisuals();
       }
     }
     // popup 判定在原版 update 入口（1_158.ls:303）：本 render 內開窗
@@ -6021,12 +6041,71 @@ export class GameScene extends Phaser.Scene {
       for (const o of this.streamObjs.values()) {
         const spr = o as Phaser.GameObjects.Sprite;
         if (spr.active && spr.anims?.currentAnim?.key === 'underwater-bubbles') {
+          // AnimationFrame.index 為 1-based、play startFrame 為 0-based：
+          // 直接傳 index 會跳進 1 幀，末幀 index=101 時 frames[101] 為
+          // undefined 有拋錯風險（101 幀循環取模）
           spr.play({ key: 'underwater-bubbles',
-            startFrame: spr.anims.currentFrame?.index ?? 0 });
+            startFrame: ((spr.anims.currentFrame?.index ?? 1) - 1 + 101) % 101 });
           if (spr.getData('pendingSpawn')) spr.anims.pause();
         }
       }
     }
+  }
+
+  /** 外部清檔/他分頁 resync 同 stage：複合物件視覺就地刷新（不重建、
+   *  不重置玩家位置）。check 依 completed 增刪、Boss 門換圖不疊門、
+   *  模式 A 終端機重套 tint、全完成補預載 win 圖集。資料與解鎖判定
+   *  本就讀 this.completed，此處只修視覺 stale 誤導。 */
+  private refreshLobbyCompositeVisuals(): void {
+    for (const [k, meta] of this.streamMeta) {
+      if (this.pendingDestroy.has(k)) continue;
+      const { code, x, y } = meta;
+      if (code >= TILE.MISSION_01 && code <= 11 && meta.heroId && !k.startsWith('modeA-')) {
+        const group = this.streamGroups.get(k);
+        if (!group) continue;
+        const checkIdx = group.findIndex(
+          (o) => (o as Phaser.GameObjects.Image).texture?.key === 'obj-check');
+        if (this.completed.has(meta.heroId) && checkIdx < 0
+          && this.textures.exists('obj-check')) {
+          group.push(this.add.image(x + 1.5, y - 34.5, 'obj-check')
+            .setOrigin(0.5, 0.5).setDepth(y + 2).setAlpha(0.65));
+        } else if (!this.completed.has(meta.heroId) && checkIdx >= 0) {
+          group[checkIdx].destroy(); group.splice(checkIdx, 1);
+        }
+      } else if (code === TILE.MISSION_BOSS) {
+        const allDone = this.stageAliens().every((a) => this.completed.has(a.id));
+        const doorKey = allDone ? 'obj-boss_door_02' : 'obj-boss_door_01';
+        if (!this.textures.exists(doorKey)) continue;
+        const doorReg = BREAKABLE_REG[doorKey];
+        if (k === 'modeA-boss-door') {
+          const existing = this.levelObjects.find((o) =>
+            (o as Phaser.GameObjects.Image).texture?.key?.startsWith('obj-boss_door_')
+          ) as Phaser.GameObjects.Image | undefined;
+          if (existing) existing.setTexture(doorKey).setOrigin(doorReg[0], doorReg[1]);
+          else {
+            this.levelObjects.push(this.add.image(x, y - 24, doorKey)
+              .setOrigin(doorReg[0], doorReg[1]).setDepth(y));
+          }
+        } else {
+          const group = this.streamGroups.get(k);
+          const existing = group?.find((o) =>
+            (o as Phaser.GameObjects.Image).texture?.key?.startsWith('obj-boss_door_')
+          ) as Phaser.GameObjects.Image | undefined;
+          if (existing) existing.setTexture(doorKey).setOrigin(doorReg[0], doorReg[1]);
+          else if (group && group.length === 0) {
+            group.push(this.add.image(x, y - 24, doorKey)
+              .setOrigin(doorReg[0], doorReg[1]).setDepth(y));
+          }
+        }
+      }
+    }
+    if (!this.levelData) { // 模式 A 終端機 tint 依 completed 重套（原版大廳底座 clearTint 不碰）
+      for (const a of this.stageAliens()) {
+        this.terminals.get(a.id)?.setTint(
+          this.completed.has(a.id) ? 0x4a7a3a : this.isUnlocked(a) ? 0xffffff : 0x555555);
+      }
+    }
+    if (this.stageAliens().every((a) => this.completed.has(a.id))) this.ensureWinFlash();
   }
 
   private repairLateStreamComposite(key: string): void {
@@ -6052,7 +6131,13 @@ export class GameScene extends Phaser.Scene {
         // （生成時 anim 不存在未 play、或播放中 sprite 引用舊 anim 物件）
         if (key.startsWith('obj-finish_light_')
           && group.length && this.anims.exists('finish-lights')) {
-          group.forEach((o) => (o as Phaser.GameObjects.Sprite).play('finish-lights'));
+          // 四燈同播但保留現有相位（index 1-based 轉 0-based），
+          // 遲到一張圖不使全域燈序無故跳回 frame0
+          const cur = (group[0] as Phaser.GameObjects.Sprite).anims?.currentFrame?.index;
+          const total = this.anims.get('finish-lights').frames.length;
+          const startFrame = cur && total ? (cur - 1) % total : 0;
+          group.forEach((o) => (o as Phaser.GameObjects.Sprite)
+            .play({ key: 'finish-lights', startFrame }));
         }
       } else if (code >= TILE.MISSION_01 && code <= 11 && meta.heroId) {
         if (k.startsWith('modeA-')) continue; // 模式 A 標記為 terminal 本體、無 group
@@ -6070,6 +6155,14 @@ export class GameScene extends Phaser.Scene {
           group.push(this.add.image(x + 1.5, y - 34.5, 'obj-check')
             .setOrigin(0.5, 0.5).setDepth(y + 2).setAlpha(0.65));
         }
+        // 外部清檔後 completed 翻轉：check 只增不刪會殘留假完成
+        if (!this.completed.has(meta.heroId)) {
+          for (let i = group.length - 1; i >= 0; i--) {
+            if ((group[i] as Phaser.GameObjects.Image).texture?.key === 'obj-check') {
+              group[i].destroy(); group.splice(i, 1);
+            }
+          }
+        }
         if (!have.has('obj-mission_marker_static_overlay')
           && this.textures.exists('obj-mission_marker_static_overlay')) {
           group.push(this.makeMarkerOverlay(x, y));
@@ -6080,15 +6173,23 @@ export class GameScene extends Phaser.Scene {
         if (!this.textures.exists(doorKey)) continue;
         const doorReg = BREAKABLE_REG[doorKey];
         if (k === 'modeA-boss-door') {
-          if (!this.levelObjects.some(
-            (o) => (o as Phaser.GameObjects.Image).texture?.key === doorKey)) {
+          // 已有任一版本門圖就換圖，勿疊第二扇（resync 翻轉後遲到圖抵達）
+          const existing = this.levelObjects.find((o) =>
+            (o as Phaser.GameObjects.Image).texture?.key?.startsWith('obj-boss_door_')
+          ) as Phaser.GameObjects.Image | undefined;
+          if (existing) existing.setTexture(doorKey).setOrigin(doorReg[0], doorReg[1]);
+          else {
             this.levelObjects.push(this.add.image(x, y - 24, doorKey)
               .setOrigin(doorReg[0], doorReg[1]).setDepth(y));
           }
         } else {
           let group = this.streamGroups.get(k);
           if (!group) { group = []; this.streamGroups.set(k, group); }
-          if (group.length === 0) {
+          const existing = group.find((o) =>
+            (o as Phaser.GameObjects.Image).texture?.key?.startsWith('obj-boss_door_')
+          ) as Phaser.GameObjects.Image | undefined;
+          if (existing) existing.setTexture(doorKey).setOrigin(doorReg[0], doorReg[1]);
+          else if (group.length === 0) {
             group.push(this.add.image(x, y - 24, doorKey)
               .setOrigin(doorReg[0], doorReg[1]).setDepth(y));
           }

@@ -272,6 +272,12 @@ export class TransformSystem {
     this.locked = locked;
     if (locked && this.wheelHeld) {
       this.resumeWorld();
+      // 比照 cancelWheelForDeath：歸位 initPos 並清 crouchPos/selected，
+      // IDLE 不殘留選中（hasSelection 消費者免靠 wheelHeld 守衛）
+      const t = this.getTarget?.();
+      if (t && this.crouchPos) t.setPosition(this.crouchPos.x, this.crouchPos.y);
+      this.crouchPos = null;
+      this.selected = -1;
       this.clearCrouch();
       this.hideGreenBg();
       this.setState(OmnitrixState.STATE_IDLE);
