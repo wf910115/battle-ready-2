@@ -202,8 +202,11 @@ export function saveGame(
         // points 改 delta 公式（同清檔路徑）：兩分頁同起點各得分，
         // max 會吞掉一份增量；磁碟值+本複本未提交增量不重複計。
         // baseline 缺席（未經 session 載入）退回 max 保底不遺失
+        // max 保底：resync/syncSession 已把未提交 delta 併入複本並設
+        // baseline=merged（未寫磁碟），delta 公式會算出 0 遺失該增量；
+        // 並行情境 disk+delta 恆 >= points，max 不影響
         mergedPoints = lastSubmitted
-          ? disk.points + Math.max(0, points - lastSubmitted.points)
+          ? Math.max(points, disk.points + Math.max(0, points - lastSubmitted.points))
           : Math.max(points, disk.points);
       }
     }

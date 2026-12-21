@@ -394,6 +394,7 @@ export class GameScene extends Phaser.Scene {
   private flashPopupWanted: string | null = null; // 最近請求的英雄，載入完成時非 wanted 者移除保峰值
   private popupFlashFallback: Phaser.GameObjects.Image | null = null;
   private popupFlashShown = false;
+  private popupInfoBuilder: (() => void) | null = null; // 彈窗靜圖遲到補建（冪等，只補缺件）
   // 逐標記狀態機（class_MissionMarker 1_113.ls）：碰撞幀只設 touched、
   // IDLE->ACTIVE，下一幀 updateObjects 才開彈窗轉 INACTIVE；INACTIVE
   // 某幀 touched=0 才回 IDLE（離開範圍後再多一幀重新武裝）
@@ -516,6 +517,10 @@ export class GameScene extends Phaser.Scene {
   private screenIsWin = false;
   private screenReady = false;
   private screenBracketUnsub: (() => void) | null = null;
+  private screenBracketImg: Phaser.GameObjects.Image | null = null;
+  // 載入/WIN 畫面 gui 靜圖遲到補建登記（screenWait 身分為世代 token）
+  private lateScreen: { wait: (() => void) | null; key: string; build: () => void }[] = [];
+  private suppressLateScreen = 0;
   // class_View（1_104.ls）：viewCenter 每幀朝 focus 移動差值的 1/4
   private viewCenter: [number, number] | null = null;
   // 串流生成首幀不可見（update 結尾 spawn、下一物件/敵人 update 幀才顯示，1_158.ls）
@@ -664,7 +669,7 @@ export class GameScene extends Phaser.Scene {
     this.pendingReveal = []; this.pendingDestroy.clear();
     this.terminals.clear(); this.terminalLabels = [];
     this.popupObjs = []; this.popupAlien = null; this.popupBracket = null;
-    this.popupFlashFallback = null; this.popupFlashShown = false;
+    this.popupFlashFallback = null; this.popupFlashShown = false; this.popupInfoBuilder = null;
     // 載入中離場時 LoaderPlugin.shutdown 清掉 complete/loaderror 回呼，
     // Loading/Failed 若不重置該英雄圖集整 session 卡靜圖 fallback
     this.flashPopupLoading.clear(); this.flashPopupFailed.clear();
@@ -674,7 +679,7 @@ export class GameScene extends Phaser.Scene {
     this.pendingDeactivate = false; this.pendingWheelRelease = false;
     this.xPhysicallyDown = false;
     this.screenObjs = []; this.screenWait = null; this.screenReady = false;
-    this.screenIsWin = false; this.screenBracketUnsub = null;
+    this.screenIsWin = false; this.screenBracketUnsub = null; this.screenBracketImg = null; this.lateScreen = [];
     this.hbSegments = []; this.scoreDigits = []; this.scoreCommas = [];
     this.hbBandBg = null; this.hbBandFg = null; this.hbHealthText = null; this.bgmPending = false;
     this.countDigits = []; this.bossSegments = []; this.bossRef = null;
@@ -1096,6 +1101,30 @@ export class GameScene extends Phaser.Scene {
       if (/^omn_(small|large|green|red|text)_/.test(key)) {
         this.transform?.refreshBadgeLate(key);
         this.transform?.refreshSelectionLate(key);
+      }
+      // 任務彈窗靜圖（bg/按鈕/bracket）遲到補建缺件；closing 後不復活
+      if (key.startsWith('mission_popup_') && this.popupAlien
+        && this.popupInfoReady && !this.popupClosing) {
+        this.popupInfoBuilder?.();
+      }
+      // 彈窗 fallback 英雄圖占位遲到換真圖（Flash 已顯示則不碰）
+      if (this.popupAlien && this.popupFlashFallback?.active
+        && !this.popupFlashShown
+        && this.popupFlashFallback.texture.key === 'missing-placeholder'
+        && (key === `omn_large_${this.popupAlien.id}`
+          || (this.popupAlien.id === 'diamondhead' && key === 'diamondhead_r_ready'))) {
+        const fb = this.popupFlashFallback;
+        fb.setTexture(key);
+        const f = this.textures.getFrame(key);
+        if (f && f.width > 0) {
+          fb.setOrigin(Math.floor(f.width / 2) / f.width, Math.floor(f.height / 2) / f.height);
+        }
+      }
+      // 載入/WIN 畫面 gui 靜圖遲到補建（世代=screenWait 身分）
+      if (key.startsWith('gui-') && this.screenWait) {
+        const due = this.lateScreen.filter((e) => e.key === key && e.wait === this.screenWait);
+        this.lateScreen = this.lateScreen.filter((e) => !due.includes(e));
+        due.forEach((e) => e.build());
       }
     };
     this.textures.on('addtexture', onLateTexture);
@@ -1558,7 +1587,15 @@ export class GameScene extends Phaser.Scene {
   };
 
   private screenImg(x: number, y: number, key: string): Phaser.GameObjects.Image | null {
-    if (!this.textures.exists(key)) return null; // 安全 fallback：缺圖跳過不崩潰
+    if (!this.textures.exists(key)) { // 安全 fallback：缺圖跳過不崩潰，遲到補建
+      if (!this.suppressLateScreen && this.screenWait) {
+        const wait = this.screenWait;
+        this.lateScreen.push({ wait, key, build: () => {
+          this.suppressLateScreen++; this.screenImg(x, y, key); this.suppressLateScreen--;
+        } });
+      }
+      return null;
+    }
     const img = this.add.image(x, y, key).setScrollFactor(0).setDepth(21001);
     const reg = GameScene.GUI_REG[key];
     if (reg) img.setOrigin(reg[0], reg[1]);
@@ -1580,8 +1617,25 @@ export class GameScene extends Phaser.Scene {
     const wait = this.screenWait;
     this.afterMainFrames(frames, () => { // score 文字 main 域（1_80.ls）
       if (this.screenWait !== wait || !wait) return;
+      this.suppressLateScreen++;
       const img = this.screenImg(x, y, key);
-      if (!img) return;
+      this.suppressLateScreen--;
+      if (!img) { // 遲到補建穩態（不重播 fade）
+        this.lateScreen.push({ wait, key, build: () => {
+          this.suppressLateScreen++;
+          const o = this.screenImg(x, y, key);
+          this.suppressLateScreen--;
+          if (!o) return;
+          o.setAlpha(1);
+          const steady: Record<string, [number, number]> = {
+            'gui-text_boss_1': [365, 14], 'gui-text_boss_2': [248, 14],
+            'gui-text_win_01': [433, 14], 'gui-text_win_02': [401, 14],
+          };
+          const s = steady[key];
+          if (s) o.setDisplaySize(s[0], s[1]);
+        } });
+        return;
+      }
       // 異常 rect + blend 皆 VWSC score 逐幀抽值（2026-12-21）：boss_1
       // 九幀、boss_2/win_01 十幀、win_02 八幀；異常 rect 在首幀與
       // blend=0 幀（win_02 兩幀異常尺寸不同）
@@ -1683,19 +1737,34 @@ export class GameScene extends Phaser.Scene {
     // reg(40,10)；.DONE（WAIT）幀段 pill/格全撤，同位置換 trans_play
     // （button_continue 不在 score 內、腳本無引用，未使用素材）。
     const loadObjs: Phaser.GameObjects.Image[] = [];
-    const pill = this.screenImg(300, 374, 'gui-trans_load_01');
-    if (pill) loadObjs.push(pill);
-    for (let i = 0; i < 13; i++) {
-      const seg = this.screenImg(300 + i * 6, 374, 'gui-load_01');
-      if (seg) loadObjs.push(seg);
-    }
+    const loadImg = (x: number, key: string): void => {
+      this.suppressLateScreen++;
+      const o = this.screenImg(x, 374, key);
+      this.suppressLateScreen--;
+      if (o) { loadObjs.push(o); return; }
+      this.lateScreen.push({ wait: onEnter, key, build: () => {
+        if (this.screenReady) return; // WAIT 後已撤、不可復活
+        this.suppressLateScreen++;
+        const late = this.screenImg(x, 374, key);
+        this.suppressLateScreen--;
+        if (late) loadObjs.push(late);
+      } });
+    };
+    loadImg(300, 'gui-trans_load_01');
+    for (let i = 0; i < 13; i++) loadImg(300 + i * 6, 'gui-load_01');
     const enterWait = () => {
       if (this.screenWait !== onEnter || this.screenReady) return; // 身分守衛：舊載入畫面不觸發新畫面
       loadObjs.forEach((o) => o.destroy());
       this.screenObjs = this.screenObjs.filter((o) => !loadObjs.includes(o as Phaser.GameObjects.Image));
       this.screenReady = true; // SCREENSTATE_WAIT
-      const btn = this.screenImg(300, 374, 'gui-trans_play');
-      if (btn) this.nextButtonBehavior(btn);
+      const buildBtn = (): void => {
+        this.suppressLateScreen++;
+        const btn = this.screenImg(300, 374, 'gui-trans_play');
+        this.suppressLateScreen--;
+        if (btn) this.nextButtonBehavior(btn);
+        else this.lateScreen.push({ wait: onEnter, key: 'gui-trans_play', build: buildBtn });
+      };
+      buildBtn();
       this.screenBracket(300, 374, ['gui-brackets_01', 'gui-brackets_02', 'gui-brackets_03']);
     };
     // LoadBoss 無最短幀數，但 LOAD 幀段至少呈現 1 幀才跳 .DONE（同 LOAD_GAME）；
@@ -1751,8 +1820,14 @@ export class GameScene extends Phaser.Scene {
     this.screenImg(300, 289, 'gui-title_youwin');
     this.delayedScreenImg(5, 300, 314, 'gui-text_win_01');
     this.delayedScreenImg(21, 300, 329, 'gui-text_win_02');
-    const btn = this.screenImg(300, 377, 'gui-button_playagain');
-    if (btn) this.nextButtonBehavior(btn);
+    const buildWinBtn = (): void => {
+      this.suppressLateScreen++;
+      const btn = this.screenImg(300, 377, 'gui-button_playagain');
+      this.suppressLateScreen--;
+      if (btn) this.nextButtonBehavior(btn);
+      else this.lateScreen.push({ wait: this.screenWait, key: 'gui-button_playagain', build: buildWinBtn });
+    };
+    buildWinBtn();
     this.screenBracket(300, 377, [
       'gui-brackets_playagain_01', 'gui-brackets_playagain_02', 'gui-brackets_playagain_03',
     ]);
@@ -1811,8 +1886,15 @@ export class GameScene extends Phaser.Scene {
 
   private screenBracket(x: number, y: number, frames: string[]): void {
     const avail = frames.filter((f) => this.textures.exists(f));
+    const wait = this.screenWait;
+    frames.filter((f) => !this.textures.exists(f)).forEach((f) =>
+      this.lateScreen.push({ wait, key: f, build: () => {
+        this.screenBracketImg?.destroy(); this.screenBracketImg = null;
+        this.screenBracket(x, y, frames);
+      } }));
     if (!avail.length) return;
     const img = this.add.image(x, y, avail[0]).setScrollFactor(0).setDepth(21002);
+    this.screenBracketImg = img;
     // bracket reg = (floor(w/2), floor(h/2))：brackets 56,17 / playagain 66,17
     const setBracketOrigin = () => {
       const f = this.textures.getFrame(img.texture.key);
@@ -1837,6 +1919,8 @@ export class GameScene extends Phaser.Scene {
   private clearScreen(): void {
     this.screenBracketUnsub?.();
     this.screenBracketUnsub = null;
+    this.screenBracketImg = null;
+    this.lateScreen = [];
     this.screenObjs.forEach((o) => o.destroy());
     this.screenObjs = [];
   }
@@ -3197,7 +3281,7 @@ export class GameScene extends Phaser.Scene {
       const sfx = isMinion ? 'bot_electriczap'
         : kind === 'bugbot' || kind === 'nosebot' ? 'b10_explosion1' : 'b10_explosion4';
       this.fxAfter((isMinion ? 10 : 13) - 1, () => { // age N 距 age1 為 N-1 幀
-        if (this.cache.audio.exists(sfx)) {
+        if (e.active && this.cache.audio.exists(sfx)) { // 換關後不補播（同爆炸特效守衛）
           audioMgr(this).playSound(sfx, (isMinion ? 0.5 : 0.8) * 100, PRI.LOW);
         }
         // age13 爆炸特效：bugbot/nosebot SmallRobotExplosion posZ20
@@ -6867,14 +6951,26 @@ export class GameScene extends Phaser.Scene {
     };
     // STATE_OPEN：mission_popup_anim_in filmLoop 10f（ch2 blend0 / ch3 blend127 交替，
     // 第 7、10 幀空幀；screen_1 519x23 -> screen_2 519x117 -> screen_3 519x290）
-    const screen = this.textures.exists('mission_popup_screen_1')
-      ? img(300, 160, 'mission_popup_screen_1', 10503) : null;
-    if (screen) this.playPopupScreenAnim(screen, POPUP_ANIM_IN);
+    // screen 恆建（缺 _1 以占位圖建、playPopupScreenAnim 缺幀隱藏、
+    // _2/_3 存在照播；confirmPopup 以 data 找物件播 anim_out）
+    const screen = img(300, 160, 'mission_popup_screen_1', 10503);
+    screen.setData('popupScreen', true).setVisible(false);
+    this.playPopupScreenAnim(screen, POPUP_ANIM_IN);
     // STATE_INFO（第 5 幀，main.frame 域：popup 期間 gameFrame 停）
     this.afterMainFrames(5, () => {
       if (!this.popupAlien || this.popupClosing) return;
       this.popupInfoReady = true; // STATE_INFO init：keyMgr.addListener（1_114.ls）
-      if (this.textures.exists('mission_popup_bg')) img(300, 160, 'mission_popup_bg', 10500);
+      let infoBuilt = false;
+      const buildInfo = (): void => {
+      const first = !infoBuilt; infoBuilt = true;
+      const hasObj = (key: string) => this.popupObjs.some(
+        (o) => o instanceof Phaser.GameObjects.Image && o.active && o.texture.key === key);
+      if (this.textures.exists('mission_popup_bg') && !hasObj('mission_popup_bg')) {
+        img(300, 160, 'mission_popup_bg', 10500);
+      }
+      if (!first) { // 遲到補建只補靜圖缺件（按鈕/bracket 在下方冪等判定）
+        // fallthrough 至 popupBtn/bracket 段
+      } else {
       // animOverlay (300,136)：mission_popup_animations Flash（495x220，reg (247,110)）
       // INFO 第 2 幀 goToFrame(英雄 label) + play，180f 停末幀（1_114.ls）；
       // 圖集缺檔 fallback 英雄圖原尺寸
@@ -6892,6 +6988,7 @@ export class GameScene extends Phaser.Scene {
           : resolveStateTextureKey(this.textures, a.id, 'default');
         // 圖集遲到完成時 ensurePopupFlash 會把這張靜圖換成動畫
         this.popupFlashFallback = img(300, 136, animKey, 10501);
+      }
       }
       // 滑鼠按鈕（behavior_popup_CancelButton 1_115 / StartButton 1_116.ls）：
       // hover 手型游標、按下位移 Cancel(0,2)/Start(2,2)、放開才觸發、移出還原
@@ -6926,9 +7023,13 @@ export class GameScene extends Phaser.Scene {
           // mouseUpOutSide（1_115/1_116.ls）：拖出按鈕放開只歸零 clicked、不觸發
           .on('pointerupoutside', () => { clicked = false; });
       };
-      popupBtn(225, 'mission_popup_btn_cancel_off', 0, 2, false);
-      popupBtn(377, 'mission_popup_btn_accept_off', 2, 2, true);
-      if (this.textures.exists('mission_popup_bracket_1')) {
+      if (!hasObj('mission_popup_btn_cancel_off')) {
+        popupBtn(225, 'mission_popup_btn_cancel_off', 0, 2, false);
+      }
+      if (!hasObj('mission_popup_btn_accept_off')) {
+        popupBtn(377, 'mission_popup_btn_accept_off', 2, 2, true);
+      }
+      if (this.textures.exists('mission_popup_bracket_1') && !this.popupBracket?.active) {
         this.popupBracket = img(this.popupAccept ? 377 : 225, 267, 'mission_popup_bracket_1', 10502);
         // mission_popup_bracket filmLoop 16f 循環：1(7f)->2(1f)->3(7f)->2(1f)
         let bi = 0;
@@ -6950,6 +7051,11 @@ export class GameScene extends Phaser.Scene {
           }
         });
       }
+      };
+      this.popupInfoBuilder = () => {
+        if (this.popupAlien === a && this.popupInfoReady && !this.popupClosing) buildInfo();
+      };
+      buildInfo();
     });
   }
 
@@ -6964,7 +7070,7 @@ export class GameScene extends Phaser.Scene {
     // STATE_CLOSE init：screenOverlay.setMember(mission_popup_anim_out) 重播 10f
     // （screen_3 閃爍 5f -> screen_2 -> screen_1，第 3、10 幀空幀）
     const screen = this.popupObjs.find(
-      (o) => o instanceof Phaser.GameObjects.Image && o.texture.key.startsWith('mission_popup_screen'),
+      (o) => o instanceof Phaser.GameObjects.Image && o.getData('popupScreen'),
     ) as Phaser.GameObjects.Image | undefined;
     if (screen) { screen.setDepth(10503); this.playPopupScreenAnim(screen, POPUP_ANIM_OUT); }
     // 第 4 幀隱藏 bg/anim/按鈕/bracket（screenOverlay 不隱藏，照 1_114.ls）
@@ -6985,6 +7091,7 @@ export class GameScene extends Phaser.Scene {
     this.popupObjs.forEach((o) => o.destroy());
     this.popupObjs = [];
     this.popupBracket = null;
+    this.popupInfoBuilder = null;
     this.popupFlashFallback = null; this.popupFlashShown = false;
     if (this.popupAlien) {
       const l = this.markerLatch.get(this.popupAlien.id);

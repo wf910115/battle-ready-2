@@ -381,6 +381,9 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     (this.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0);
     this.moving = false;
     if (freeze || this.frameLocked) return;
+    // 缺序列保留的 victory/death 語意（seq=null）：不可被 idle 洗掉，
+    // 結算期無敵/不可拾取/不可推擠靠 seqState（替換英雄 fallback 路徑）
+    if (this.seqState === 'victory' || this.seqState === 'death') return;
     // 非 looping 序列（攻擊/受擊/死亡）播放中不切 idle，flip 不被覆寫
     if (!this.seq || this.seqState === 'run' || this.seqState === 'idle') {
       if (this.seqState !== 'idle') this.playAction('idle');

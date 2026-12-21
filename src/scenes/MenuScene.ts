@@ -45,6 +45,14 @@ export class MenuScene extends Phaser.Scene {
   private introFlashShownGen = -1; // 本世代 INTRO 動畫已顯示（onLate/recheck 互斥，防雙播疊加）
   private introMusicWanted = false; // music_intro 缺檔待補播（Boot stall 丟棄/遲到）
   private introMusicLoadAt = 0; private introMusicFailedAt = 0;
+  // gui 靜圖遲到補建登記（Boot stall drain 背景 re-queue、停留本頁期間
+  // 抵達）：gen 世代守衛、depth 捕捉保 z-order（物件原全 depth0 靠插入序，
+  // 遲到補建會蓋最上），build 前移除防重入
+  private lateGui: { gen: number; key: string; build: () => void }[] = [];
+  private imgDepth = 0; private suppressLate = 0;
+  private registerLateGui(key: string, build: () => void): void {
+    this.lateGui.push({ gen: this.pageGen, key, build });
+  }
 
   constructor() { super('Menu'); }
 
@@ -106,6 +114,14 @@ export class MenuScene extends Phaser.Scene {
       this.onKey(e.code);
     });
     drainBootPending(this); // Boot stall 丟棄素材背景 re-queue（正常恆空）
+    const onLateGui = (key: string): void => {
+      if (!key.startsWith('gui-')) return;
+      const due = this.lateGui.filter((e) => e.key === key && e.gen === this.pageGen);
+      this.lateGui = this.lateGui.filter((e) => !due.includes(e));
+      due.forEach((e) => e.build());
+    };
+    this.textures.on('addtexture', onLateGui);
+    this.events.once('shutdown', () => this.textures.off('addtexture', onLateGui));
     this.show('title');
   }
 
@@ -129,8 +145,15 @@ export class MenuScene extends Phaser.Scene {
   };
 
   private img(x: number, y: number, key: string): Phaser.GameObjects.Image | null {
-    if (!this.textures.exists(key)) return null;
-    const img = this.add.image(x, y, key); // 原尺寸（score rect 例外見下表）
+    const depth = this.imgDepth++;
+    if (!this.textures.exists(key)) {
+      if (!this.suppressLate) this.registerLateGui(key, () => {
+        this.suppressLate++; const o = this.img(x, y, key); this.suppressLate--;
+        o?.setDepth(depth);
+      });
+      return null;
+    }
+    const img = this.add.image(x, y, key).setDepth(depth); // 原尺寸（score rect 例外見下表）
     // loc 為 reg point：多數 gui 圖 reg=(floor(w/2),floor(h/2))，例外查表
     const reg = MenuScene.GUI_REG[key];
     if (reg) img.setOrigin(reg[0], reg[1]);
@@ -192,8 +215,18 @@ export class MenuScene extends Phaser.Scene {
     const page = this.page;
     this.afterMainFrames(frames, () => {
       if (this.page !== page) return;
-      const img = this.img(x, y, key);
-      if (!img) return;
+      this.suppressLate++; const img = this.img(x, y, key); this.suppressLate--;
+      if (!img) { // 遲到補建穩態（不重播 fade，時序已過）
+        const depth = this.imgDepth - 1;
+        this.registerLateGui(key, () => {
+          this.suppressLate++; const o = this.img(x, y, key); this.suppressLate--;
+          if (!o) return;
+          o.setDepth(depth).setAlpha(1);
+          const f = MenuScene.TEXT_FADE[key];
+          if (f) o.setDisplaySize(f[2][0], f[2][1]);
+        });
+        return;
+      }
       const blends = [229, 196, 163, 130, 99, 66, 33, 0];
       const fade = MenuScene.TEXT_FADE[key];
       const apply = (i: number) => {
@@ -300,6 +333,7 @@ export class MenuScene extends Phaser.Scene {
 
   private show(page: Page): void {
     this.pageGen++;
+    this.lateGui = []; this.imgDepth = 0;
     this.page = page;
     this.selectionNext = true;
     this.loadReady = false;
@@ -316,18 +350,32 @@ export class MenuScene extends Phaser.Scene {
       // anim_play_button filmLoop 16f 不循環（filmloop-frames.md）：
       // omni_load_03(3f) -> omni_load_04(3f) -> omni_load_05(10f 停住)，
       // loc (309,346)、81x81 原尺寸、reg (40,40)
-      const dial = this.img(309, 346, 'gui-omni_load_03')?.setOrigin(40 / 81, 40 / 81);
+      this.suppressLate++;
+      let dial = this.img(309, 346, 'gui-omni_load_03')?.setOrigin(40 / 81, 40 / 81);
+      this.suppressLate--;
+      if (!dial) { // 遲到補建並直接升到已抵達的最高階（03->04->05 時序已過）
+        const depth = this.imgDepth - 1;
+        this.registerLateGui('gui-omni_load_03', () => {
+          this.suppressLate++;
+          dial = this.img(309, 346, 'gui-omni_load_03')?.setOrigin(40 / 81, 40 / 81);
+          this.suppressLate--;
+          dial?.setDepth(depth);
+          if (dial && this.textures.exists('gui-omni_load_05')) dial.setTexture('gui-omni_load_05');
+          else if (dial && this.textures.exists('gui-omni_load_04')) dial.setTexture('gui-omni_load_04');
+        });
+      }
       if (dial) {
-        this.afterMainFrames(3, () => { if (dial.active
-          && this.textures.exists('gui-omni_load_04')) dial.setTexture('gui-omni_load_04'); });
-        this.afterMainFrames(6, () => { if (dial.active
-          && this.textures.exists('gui-omni_load_05')) dial.setTexture('gui-omni_load_05'); });
+        const d0 = dial;
+        this.afterMainFrames(3, () => { if (d0.active
+          && this.textures.exists('gui-omni_load_04')) d0.setTexture('gui-omni_load_04'); });
+        this.afterMainFrames(6, () => { if (d0.active
+          && this.textures.exists('gui-omni_load_05')) d0.setTexture('gui-omni_load_05'); });
       }
       // play_on 不在 score 340 幀內、腳本無引用（未使用素材）；按鈕即錶盤本身，
       // 以透明點擊區覆蓋 anim_play_button (309,346) 81x81，行為照
       // behavior_NextButton（1_300.ls）：rollover 音、按下位移 (1,2)（錶盤圖
       // 位移、bracket 不動）、mouseUp 須 clicked 才觸發、mouseUpOutSide 清 clicked。
-      const hit = this.add.rectangle(309, 346, 81, 81, 0x000000, 0)
+      const hit = this.add.rectangle(309, 346, 81, 81, 0x000000, 0).setDepth(this.imgDepth++)
         .setInteractive({ useHandCursor: true });
       hit.once('destroy', () => this.input.setDefaultCursor('default')); // hover 中銷毀不殘留手型
       let clicked = false;
@@ -374,12 +422,18 @@ export class MenuScene extends Phaser.Scene {
       // 幀段（trans_load_01 pill + 13 格 load_01，loc 300+6i,375）至少呈現 1 幀
       // 才跳 .DONE；WAIT 換 trans_play + bracket。素材已預載，1 幀後進 WAIT。
       const loadObjs: Phaser.GameObjects.Image[] = [];
-      const pill = this.img(300, 375, 'gui-trans_load_01');
-      if (pill) loadObjs.push(pill);
-      for (let i = 0; i < 13; i++) {
-        const seg = this.img(300 + i * 6, 375, 'gui-load_01');
-        if (seg) loadObjs.push(seg);
-      }
+      const loadImg = (x: number, key: string): void => {
+        this.suppressLate++; const o = this.img(x, 375, key); this.suppressLate--;
+        if (o) { loadObjs.push(o); return; }
+        const depth = this.imgDepth - 1;
+        this.registerLateGui(key, () => { // WAIT 後已被銷毀、不可復活
+          if (this.loadReady) return;
+          this.suppressLate++; const late = this.img(x, 375, key); this.suppressLate--;
+          if (late) { late.setDepth(depth); loadObjs.push(late); }
+        });
+      };
+      loadImg(300, 'gui-trans_load_01');
+      for (let i = 0; i < 13; i++) loadImg(300 + i * 6, 'gui-load_01');
       this.afterMainFrames(1, () => {
         if (this.page !== 'loadgame' || this.loadReady) return;
         loadObjs.forEach((o) => o.destroy());
@@ -424,7 +478,19 @@ export class MenuScene extends Phaser.Scene {
       if (!flash) {
         // 圖集進遊戲時已移除釋放約 33MiB（GameScene.create），回 INTRO
         // lazy 重載：靜圖 fallback 先行，抵達且仍停本頁才換上動畫
+        this.suppressLate++;
         const fallback = this.img(300, 160, 'gui-controls_bg');
+        this.suppressLate--;
+        if (!fallback) { // 遲到補建靜圖；動畫已換上則不蓋回去
+          const depth = this.imgDepth - 1; const gen = this.pageGen;
+          this.registerLateGui('gui-controls_bg', () => {
+            if (this.introFlashShownGen === gen) return;
+            this.suppressLate++;
+            const o = this.img(300, 160, 'gui-controls_bg');
+            this.suppressLate--;
+            if (o) { o.setDepth(depth); this.introFallback = o; }
+          });
+        }
         this.ensureIntroFlash(fallback);
         // 同頁停留不動時失敗/stall 無重試入口：750 主幀（25 秒）後
         // 重查，未就緒再 ensure 並續排（pageGen 世代守衛：離頁自動失效）
@@ -477,6 +543,10 @@ export class MenuScene extends Phaser.Scene {
    * mouseLeave 還原位移。原版觸發在 mouseUp，非 mouseDown。
    */
   private button(x: number, y: number, key: string, onClick: () => void): void {
+    if (!this.textures.exists(key)) { // 遲到補建整顆（含 interactive）
+      this.registerLateGui(key, () => this.button(x, y, key, onClick));
+      return;
+    }
     const b = this.img(x, y, key);
     if (!b) return;
     // 按鈕 reg (49,10)/99x21（gui Members.csv）= (floor(w/2), floor(h/2))
@@ -521,8 +591,16 @@ export class MenuScene extends Phaser.Scene {
 
   private makeBracket(x: number, y: number, frames: string[]): void {
     const avail = frames.filter((f) => this.textures.exists(f));
+    const depth = this.imgDepth++;
+    frames.filter((f) => !this.textures.exists(f)).forEach((f) =>
+      this.registerLateGui(f, () => { // 缺幀遲到：銷毀降級 bracket 重建全幀
+        const curX = this.bracket?.active ? this.bracket.x : x;
+        this.bracket?.destroy(); this.bracket = null;
+        this.imgDepth = depth; // 重建沿用原 depth 槽
+        this.makeBracket(curX, y, frames);
+      }));
     if (!avail.length) return;
-    this.bracket = this.add.image(x, y, avail[0]);
+    this.bracket = this.add.image(x, y, avail[0]).setDepth(depth);
     // bracket reg = (floor(w/2), floor(h/2))：bracket 41,40 / brackets 56,17
     const setBracketOrigin = () => {
       if (!this.bracket) return;

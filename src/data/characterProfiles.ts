@@ -123,7 +123,9 @@ function defaultAlienProfile(a: AlienDef): CharacterBehaviorConfig {
       run: { frames: ['run_1', 'run_2'], frameMs: 160, loop: true },
       attack: { frames: ['attack'], frameMs: 280, hitFrame: 0, meleeRange: a.meleeRange },
       hit: { frames: ['hurt'], frameMs: 300 },
-      death: { frames: ['hurt'], frameMs: 750 },
+      // pad 至 45 幀同 seqFromAction dead：age45 才重生，與 stopMusic/
+      // missionfail 橫幅同錨（750ms 提前重生會被 45f stopMusic 殺 BGM）
+      death: { frames: Array(45).fill('hurt'), frameMs: 1000 / 30 },
     },
   };
 }
