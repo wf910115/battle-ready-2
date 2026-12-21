@@ -431,6 +431,7 @@ export class GameScene extends Phaser.Scene {
   // （495x220 約 73 幀、解碼約 35MiB；十張全載約 350MiB，行動裝置易爆）。
   // 靠近終端機預載、開窗確保載入；遲到完成時把靜圖 fallback 換成動畫
   private flashPopupLoading = new Set<string>();
+  private flashPopupAttempt = new Map<string, number>(); // id -> attempt 序號：舊 watchdog 不誤判新 attempt 逾時（create 不清、序號單調）
   private flashPopupFailed = new Map<string, number>(); // id -> 失敗主幀（冷卻 750 幀後重試）
   private flashPopupWanted: string | null = null; // 最近請求的英雄，載入完成時非 wanted 者移除保峰值
   // popup addtexture once 的上一 attempt 清理函式（id -> off）：stall
@@ -643,10 +644,14 @@ export class GameScene extends Phaser.Scene {
     this.lateAddCleanup.set(key,
       () => this.textures.off(`addtexture-${key}`, onAdd));
     this.textures.once(`addtexture-${key}`, onAdd);
-    const onComplete = (): void => { this.load.off('loaderror', onErr); };
+    const onComplete = (): void => {
+      this.load.off('loaderror', onErr);
+      this.loadErrCleanup.delete(key);
+    };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
+      this.loadErrCleanup.delete(key);
       this.textures.off(`addtexture-${key}`, onAdd);
       this.lateAddCleanup.delete(key);
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
@@ -655,6 +660,11 @@ export class GameScene extends Phaser.Scene {
       mapFailedAt.set(key, performance.now()); // 冷卻後 update 自動重試
       console.warn(`[GameScene] 模式 A 地圖圖載入失敗，已略過並使用 fallback：${key}`);
     };
+    this.loadErrCleanup.get(key)?.(); // off 上一 attempt 殘留 onErr/filecomplete（stall 重試孤兒，第112輪補齊）
+    this.loadErrCleanup.set(key, () => {
+      this.load.off('loaderror', onErr);
+      this.load.off(`filecomplete-image-${key}`, onComplete);
+    });
     this.load.on('loaderror', onErr);
     // 成功路徑以單檔 filecomplete 移除 onErr：loader complete 是整批
     // 事件，同批其他檔案掛住時永不觸發、監聽殘留累積（evict 重 queue 後）
@@ -1805,7 +1815,7 @@ export class GameScene extends Phaser.Scene {
           displaySize: [600, 223], driver: this.mainFrameDriver() }); // score rect 600x223
       if (anim) this.screenObjs.push(anim);
       else {
-        const fb = this.screenImg(300, 160, 'gui-level_load'); // 圖集缺檔 fallback
+        this.screenImg(300, 160, 'gui-level_load'); // 圖集缺檔 fallback（遲到補建者由下方掃除）
         // 圖集遲到抵達換上動畫（ensure 入口重試的完成路徑）；fallback
         // 圖本身亦遲到時其 lateScreen 登記一併移除、防蓋回動畫
         this.lateScreen.push({ wait: onEnter, key: 'flash-ben_loading', build: () => {
@@ -1816,7 +1826,12 @@ export class GameScene extends Phaser.Scene {
               displaySize: [600, 223], driver: this.mainFrameDriver() });
           if (late) {
             this.screenObjs.push(late);
-            if (fb?.active) fb.destroy();
+            // 雙缺時 gui 先遲到補建的靜圖不在手上：
+            // 掃 screenObjs 銷毀 gui-level_load，免殘留動畫下露邊
+            const stale = this.screenObjs.filter(
+              (o) => (o as Phaser.GameObjects.Image).texture?.key === 'gui-level_load');
+            stale.forEach((o) => o.destroy());
+            this.screenObjs = this.screenObjs.filter((o) => !stale.includes(o));
           }
         } });
       }
@@ -1920,7 +1935,7 @@ export class GameScene extends Phaser.Scene {
         driver: this.mainFrameDriver() });
     if (winAnim) this.screenObjs.push(winAnim);
     else {
-      const fb = this.screenImg(300, 160, 'gui-level_load');
+      this.screenImg(300, 160, 'gui-level_load'); // 同 ben_loading：遲到補建者由下方掃除
       const wait = this.screenWait;
       this.lateScreen.push({ wait, key: 'flash-win_screen', build: () => {
         this.lateScreen = this.lateScreen.filter(
@@ -1930,7 +1945,10 @@ export class GameScene extends Phaser.Scene {
             driver: this.mainFrameDriver() });
         if (late) {
           this.screenObjs.push(late);
-          if (fb?.active) fb.destroy();
+          const stale = this.screenObjs.filter(
+            (o) => (o as Phaser.GameObjects.Image).texture?.key === 'gui-level_load');
+          stale.forEach((o) => o.destroy());
+          this.screenObjs = this.screenObjs.filter((o) => !stale.includes(o));
         }
       } });
     }
@@ -2846,7 +2864,19 @@ export class GameScene extends Phaser.Scene {
     // ATTACK 排程（WINNER 密技在敵人 windup 期結算亦同）
     this.enemies.getChildren().forEach((obj) => {
       const e = obj as Enemy;
-      if (e.isBoss) return;
+      if (e.isBoss) {
+        // WINNER 密技 Boss 存活時結算：queue READY 取消進行中攻擊，
+        // 否則 bossActionOnlyStep 結算期續跑 melee/laser/spin（續射、
+        // spin 移動 splash 破壞物灌分）。hit/aiDead（死亡序列）保留
+        if (!e.aiDead && e.bossState !== 'hit') {
+          e.setVelocity(0, 0);
+          e.bossState = 'idle'; e.bossAge = 0;
+          e.bossVelX = 0; e.bossVelY = 0;
+          const whirl = e.getData('whirl') as Phaser.GameObjects.Image | undefined;
+          if (whirl) { whirl.destroy(); e.setData('whirl', undefined); }
+        }
+        return;
+      }
       e.setVelocity(0, 0);
       e.aiState = 'idle';
       e.setData('attackToken', ((e.getData('attackToken') as number) ?? 0) + 1);
@@ -4264,6 +4294,8 @@ export class GameScene extends Phaser.Scene {
     // 不重複 queue，掛 addtexture 等它入 cache 後走同一完成邏輯
     if (flashStillLoading(key, false)) {
       this.flashPopupLoading.add(id);
+      const attempt = (this.flashPopupAttempt.get(id) ?? 0) + 1;
+      this.flashPopupAttempt.set(id, attempt);
       let settled = false;
       const finish = (ok: boolean): void => {
         if (settled) return;
@@ -4288,6 +4320,7 @@ export class GameScene extends Phaser.Scene {
       // 但同批其他檔案掛住時亦走完成路徑，不可直接 return（旗標殘留
       // 會讓序列化永久卡死、後續英雄全場靜圖）
       this.afterMainFrames(750, () => {
+        if (this.flashPopupAttempt.get(id) !== attempt) return; // 已有新 attempt：舊 watchdog 不誤判逾時
         if (!this.flashPopupLoading.has(id)) return;
         if (this.textures.exists(key)) { finish(true); return; }
         // 舊請求已逾 25 秒（離場期間失敗無通知）：不標失敗冷卻，
@@ -4298,6 +4331,8 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     this.flashPopupLoading.add(id);
+    const attempt = (this.flashPopupAttempt.get(id) ?? 0) + 1;
+    this.flashPopupAttempt.set(id, attempt);
     flashInFlight.set(key, performance.now());
     evictLoaderFile(this.load, 'spritesheet', key); // stall 掛住舊檔不擋重試
     this.load.spritesheet(key, `assets/flash/mission_popup_${id}.webp`,
@@ -4342,6 +4377,7 @@ export class GameScene extends Phaser.Scene {
     // 標記失敗放行序列化，遲到完成仍走 addtexture 換圖。圖已入
     // cache（同批檔案掛住拖住 complete 的舊路徑）走完成路徑
     this.afterMainFrames(750, () => {
+      if (this.flashPopupAttempt.get(id) !== attempt) return; // 已有新 attempt：舊 watchdog 不誤判逾時/不刪新 loading
       if (!this.flashPopupLoading.has(id)) return;
       if (this.textures.exists(key)) { finish(true); return; }
       this.flashPopupFailed.set(id, this.mainFrame);
@@ -4531,7 +4567,7 @@ export class GameScene extends Phaser.Scene {
       && !this.worldFrozen && !this.changeLevelPhase
       && !this.transform.busy && !this.transform.transformed && !this.player.form
       && !this.player.busy && !this.pendingPlayerAction && !this.inputLocked()
-      && !this.attackQueued
+      && !this.attackQueued && !this.keys.SPACE.isDown && this.skillCd <= 0
       && !this.keys.LEFT.isDown && !this.keys.A.isDown
       && !this.keys.RIGHT.isDown && !this.keys.D.isDown
       && !this.keys.UP.isDown && !this.keys.W.isDown
@@ -4604,9 +4640,11 @@ export class GameScene extends Phaser.Scene {
       }
       if (this.introMusicPending) {
         if (this.cache.audio.exists('music_intro')) {
-          this.introMusicPending = false;
-          if (!audioMgr(this).isPlaying('music_intro')) {
-            audioMgr(this).playSound('music_intro', 30, PRI.UNINTERRUPTIBLE, true);
+          // 先播後清：8 聲道全 UNINTERRUPTIBLE 時 playSound 回 0，
+          // 先清 pending 會永久遺失補播（第112輪）
+          if (audioMgr(this).isPlaying('music_intro')
+            || audioMgr(this).playSound('music_intro', 30, PRI.UNINTERRUPTIBLE, true)) {
+            this.introMusicPending = false;
           }
         } else this.ensureBgmTrack('music_intro'); // 冷卻/stall 後自動重試
       }

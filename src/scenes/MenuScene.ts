@@ -94,10 +94,12 @@ export class MenuScene extends Phaser.Scene {
       // （進 game 的 fadeOut 處清 wanted，不違反離場停樂）
       if (this.introMusicWanted) {
         if (this.cache.audio.exists('music_intro')) {
-          if (!audioMgr(this).isPlaying('music_intro')) {
-            audioMgr(this).playSound('music_intro', 30, PRI.UNINTERRUPTIBLE, true);
+          // 先播後清：8 聲道全 UNINTERRUPTIBLE 時 playSound 回 0，
+          // 先清 wanted 會永久遺失補播（第112輪）
+          if (audioMgr(this).isPlaying('music_intro')
+            || audioMgr(this).playSound('music_intro', 30, PRI.UNINTERRUPTIBLE, true)) {
+            this.introMusicWanted = false;
           }
-          this.introMusicWanted = false;
         } else this.ensureIntroMusic(); // 失敗冷卻/stall 逾時後自動重試
       }
     }
