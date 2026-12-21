@@ -424,9 +424,10 @@ export function getSession(): SessionState {
     session = loadSessionFromDisk(true);
   } else if (externalClearPending
     || (baselineEpoch !== null && readEpoch() !== baselineEpoch)) {
-    // 外部分頁清過檔：session 複本已失效，重載磁碟（唯一呼叫點
-    // GameScene.create，新複本由此開始）
-    session = loadSessionFromDisk(session.firstPlay);
+    // 外部分頁清過檔：磁碟現值+本複本未提交 delta（同 resyncSession
+    // clear 分支；原整包重載會吞掉未提交 delta，與其他 resync 路徑
+    // 不一致。delta 為 0 時行為與整包重載相同）
+    session = resyncSession(session.completed, session.points, 'clear', session.stage);
   } else if (externalProgressPending) {
     // 他分頁推進：磁碟現值+本複本未提交 delta，stage 取 max
     session = resyncSession(session.completed, session.points, 'progress', session.stage);

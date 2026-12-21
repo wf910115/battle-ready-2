@@ -442,6 +442,10 @@ export class GameScene extends Phaser.Scene {
   // （key -> off）：載入中離場 shutdown 清 loaderror、失敗無通知，
   // once 永久掛全域 TextureManager；新 attempt 註冊前 off 舊的無損
   private lateAddCleanup = new Map<string, () => void>();
+  // stall 重試 orphan loaderror 清理：逾 25 秒新 attempt 註冊新 onErr
+  // 前先 off 上一 attempt 的 onErr/filecomplete，否則成功路徑只 off
+  // 當次、舊 onErr 常駐 loader 累積（同 key 再失敗多重觸發）
+  private loadErrCleanup = new Map<string, () => void>();
   private popupFlashFallback: Phaser.GameObjects.Image | null = null;
   private popupFlashShown = false;
   private popupInfoBuilder: (() => void) | null = null; // 彈窗靜圖遲到補建（冪等，只補缺件）
@@ -614,6 +618,14 @@ export class GameScene extends Phaser.Scene {
    */
   private ensureModeAMap(id: string): void {
     const key = `map-${id}`;
+    // 冷卻/in-flight/exists 先查：update 在地圖圖缺席期間每步呼叫，
+    // 先全掃約 1600 個 texture key 才查冷卻是每步 GC churn（淘汰
+    // 已在首呼叫完成，冷卻期重掃無事可做）
+    if (this.textures.exists(key)) return;
+    const t = mapInFlight.get(key);
+    if (t !== undefined && performance.now() - t <= FLASH_STALL_MS) return;
+    const f = mapFailedAt.get(key);
+    if (f !== undefined && performance.now() - f <= FLASH_STALL_MS) return;
     // 只留本關一張（每張解碼約 7.3MiB，跨關累積十三張約 95MiB）：
     // 移除其他 map-* 前先隱藏 mapBg，避免顯示中紋理被抽走露棋盤
     for (const k of this.textures.getTextureKeys()) {
@@ -622,11 +634,6 @@ export class GameScene extends Phaser.Scene {
         this.textures.remove(k);
       }
     }
-    if (this.textures.exists(key)) return;
-    const t = mapInFlight.get(key);
-    if (t !== undefined && performance.now() - t <= FLASH_STALL_MS) return;
-    const f = mapFailedAt.get(key);
-    if (f !== undefined && performance.now() - f <= FLASH_STALL_MS) return;
     mapInFlight.set(key, performance.now());
     const onAdd = (): void => {
       mapInFlight.delete(key);
@@ -671,10 +678,14 @@ export class GameScene extends Phaser.Scene {
     this.lateAddCleanup.set(key,
       () => this.textures.off(`addtexture-${key}`, onAdd));
     this.textures.once(`addtexture-${key}`, onAdd);
-    const onComplete = (): void => { this.load.off('loaderror', onErr); };
+    const onComplete = (): void => {
+      this.load.off('loaderror', onErr);
+      this.loadErrCleanup.delete(key);
+    };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
+      this.loadErrCleanup.delete(key);
       this.textures.off(`addtexture-${key}`, onAdd);
       this.lateAddCleanup.delete(key);
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
@@ -682,6 +693,11 @@ export class GameScene extends Phaser.Scene {
       flashInFlight.delete(key);
       console.warn(`[GameScene] Flash 圖集載入失敗，已略過並使用 fallback：${key}`);
     };
+    this.loadErrCleanup.get(key)?.(); // off 上一 attempt 殘留 onErr/filecomplete
+    this.loadErrCleanup.set(key, () => {
+      this.load.off('loaderror', onErr);
+      this.load.off(`filecomplete-spritesheet-${key}`, onComplete);
+    });
     this.load.on('loaderror', onErr);
     this.load.once(`filecomplete-spritesheet-${key}`, onComplete);
     evictLoaderFile(this.load, 'spritesheet', key); // stall 掛住舊檔不擋重試
@@ -2098,17 +2114,24 @@ export class GameScene extends Phaser.Scene {
     bgmInFlight.set(key, performance.now());
     const onComplete = (): void => {
       this.load.off('loaderror', onErr);
+      this.loadErrCleanup.delete(`audio:${key}`);
       bgmInFlight.delete(key);
     };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
       this.load.off('loaderror', onErr);
+      this.loadErrCleanup.delete(`audio:${key}`);
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
       this.load.off(`filecomplete-audio-${key}`, onComplete);
       bgmInFlight.delete(key);
       bgmFailedAt.set(key, performance.now()); // 冷卻後 bgmPending 分支自動重試
       console.warn(`[GameScene] 任務 BGM 載入失敗，已略過並使用 fallback：${key}`);
     };
+    this.loadErrCleanup.get(`audio:${key}`)?.(); // off 上一 attempt 殘留
+    this.loadErrCleanup.set(`audio:${key}`, () => {
+      this.load.off('loaderror', onErr);
+      this.load.off(`filecomplete-audio-${key}`, onComplete);
+    });
     this.load.on('loaderror', onErr);
     this.load.once(`filecomplete-audio-${key}`, onComplete);
     evictLoaderFile(this.load, 'audio', key); // stall 掛住舊檔不擋重試
@@ -2610,6 +2633,12 @@ export class GameScene extends Phaser.Scene {
       const e = obj as Enemy;
       e.setVelocity(0, 0);
       e.aiState = 'idle';
+      // queue READY 須取消進行中 ATTACK：attackToken 遞增使遠程
+      // burst/子彈與近戰抖動 fxAfter 失效（原結算畫面敵人續開火），
+      // attack busy 清除使影格切 ready；hit busy/pending HIT/DEAD
+      // 保留（HIT 優先於 READY、死亡得分照常）
+      e.setData('attackToken', ((e.getData('attackToken') as number) ?? 0) + 1);
+      if (e.getData('animBusyAction') === 'attack') e.aiBusyUntil = 0;
     });
     this.player.stopMoving();
     this.pendingPlayerAction = null; // VICTORY(7) 取代 pending HIT（1_69.ls）
@@ -2773,7 +2802,17 @@ export class GameScene extends Phaser.Scene {
       });
     }
     this.fxAfter(69, () => { // dead age70
-      if (seq !== this.stateSeq) return; // 已換關/結算：勿誤觸 onBossDefeated
+      if (seq !== this.stateSeq) {
+        // WINNER retrigger 已先結算（stateSeq 遞增）：勿誤觸
+        // onBossDefeated，但屍體仍須銷毀，否則以當下 alpha（含
+        // age61 後半透明）凍結整個結算期（換關路徑 fxQueue 已由
+        // loadMap 清空、本回呼不會在新關觸發）
+        if (e.active && e.aiDead) {
+          e.destroy();
+          if (this.bossRef === e) this.bossRef = null;
+        }
+        return;
+      }
       e.destroy();
       if (this.bossRef === e) this.bossRef = null; // unloadLevel 清 boss（1_158.ls:1208）
       this.onBossDefeated(); // game.bossDead() -> GAMESTATE_WIN_GAME
@@ -2803,6 +2842,16 @@ export class GameScene extends Phaser.Scene {
     this.transform.cancelForLevelChange(); // 同 completeMission：取消變身序列防結算期受傷
     this.settlePhase = true; // WIN_GAME：collisions/projectiles 照跑（1_158.ls:694）
     this.attackSeq++; // VICTORY(7) 中斷 ATTACK(2)
+    // 同 completeMission：非 Boss 敵人 queue READY 取消進行中
+    // ATTACK 排程（WINNER 密技在敵人 windup 期結算亦同）
+    this.enemies.getChildren().forEach((obj) => {
+      const e = obj as Enemy;
+      if (e.isBoss) return;
+      e.setVelocity(0, 0);
+      e.aiState = 'idle';
+      e.setData('attackToken', ((e.getData('attackToken') as number) ?? 0) + 1);
+      if (e.getData('animBusyAction') === 'attack') e.aiBusyUntil = 0;
+    });
     this.player.stopMoving();
     this.pendingPlayerAction = null; // VICTORY(7) 取代 pending HIT（1_69.ls）
     this.player.playAction('victory'); // GAMESTATE_WIN_GAME：player ACTION_VICTORY（1_158.ls）
