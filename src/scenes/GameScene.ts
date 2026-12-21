@@ -8,7 +8,7 @@ import { EFFECT_SEQUENCES } from '../data/effectSequences';
 import { FRAME_REG } from '../data/frameReg';
 import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
-import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
+import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile } from './BootScene';
 import {
@@ -1797,9 +1797,14 @@ export class GameScene extends Phaser.Scene {
     // 進度：本分頁自動清檔會抹掉該進度，只清本地顯示、shutdown
     // syncSession 走 resync 對齊磁碟
     if (!isStaleLineage()
-      && !hasUnincorporatedProgress(this.completed, this.score)) {
+      && !hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
       clearSave();
       resetSession(); // session 同步清零（比照 Menu NEWGAME），不留 stage2 殘值
+    } else if (!isStaleLineage()) {
+      // 跳過清檔但本地顯示照樣清零：補設 progress 旗標確保 shutdown
+      // syncSession 走 resync 對齊磁碟（storage 事件漏接時旗標缺席，
+      // 否則清零複本寫回 session、回標題再進顯示 0 進度，第108輪）
+      noteExternalProgress();
     }
     this.stage = 1;
     this.completed.clear();

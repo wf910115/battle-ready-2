@@ -41,15 +41,11 @@ const game = new Phaser.Game({
 // （wake 首幀 delta 由各累積器 cap 3/feedDiscard 吸收，不跳幀）
 game.sound.pauseOnBlur = false;
 let audioRetryArmed = false;
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { game.loop.sleep(); game.sound.pauseAll(); }
-  else {
-    game.loop.wake();
-    // 行動裝置切 App 使 AudioContext 進 interrupted/suspended 後，
-    // resumeAll 不會 resume context（pauseOnBlur=false 亦擋 onFocus
-    // 恢復路徑），須主動 resume，否則 BGM 永久靜音
-    const ctx = (game.sound as Phaser.Sound.WebAudioSoundManager).context;
-    if (ctx && ctx.state !== 'running') {
+// AudioContext 非 running 時 resume＋必要時掛手勢重試（visibility 回
+// 前景與 onstatechange 共用，見下）
+function resumeAudioContext(): void {
+  const ctx = (game.sound as Phaser.Sound.WebAudioSoundManager).context;
+  if (ctx && ctx.state !== 'running') {
       // resume 失敗（行動裝置 interrupted 需手勢）時 resumeAll 建的
       // source 不出聲但 isPlaying=true，loop 保險永不觸發、BGM 永久
       // 靜音；掛一次性手勢再 resume+resumeAll 自癒。手勢重試須同步
@@ -72,12 +68,36 @@ document.addEventListener('visibilitychange', () => {
         document.addEventListener('pointerdown', retry);
         document.addEventListener('keydown', retry);
       };
-      armRetry();
-      void ctx.resume().catch(() => { /* locked 時靠手勢重試 */ });
-    }
+    armRetry();
+    void ctx.resume().catch(() => { /* locked 時靠手勢重試 */ });
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { game.loop.sleep(); game.sound.pauseAll(); }
+  else {
+    game.loop.wake();
+    // 行動裝置切 App 使 AudioContext 進 interrupted/suspended 後，
+    // resumeAll 不會 resume context（pauseOnBlur=false 亦擋 onFocus
+    // 恢復路徑），須主動 resume，否則 BGM 永久靜音
+    resumeAudioContext();
     game.sound.resumeAll();
   }
 });
+// 來電/Siri/音訊路由切換可使 context 進 interrupted 而頁面仍可見：
+// 無 visibilitychange、sound isPlaying 仍 true 使 loop 保險不觸發、
+// BGM 靜音至切分頁（第108輪稽核）。onstatechange 主動 resume；
+// hidden 期間不處理（回前景 visibility 路徑涵蓋）
+{
+  const ctx = (game.sound as Phaser.Sound.WebAudioSoundManager).context;
+  if (ctx) {
+    ctx.addEventListener('statechange', () => {
+      if (!document.hidden && ctx.state !== 'running') {
+        resumeAudioContext();
+        game.sound.resumeAll();
+      }
+    });
+  }
+}
 // 以背景分頁開啟（Ctrl+點擊/還原工作階段）文件初始即 hidden、無
 // visibilitychange，loop 照常啟動以節流約 1 幀/秒推進；READY 在
 // loop.start 之前 sleep 為 no-op，故首幀 POST_STEP 後補檢查

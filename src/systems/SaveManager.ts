@@ -306,8 +306,13 @@ export function isStaleLineage(): boolean {
  * score，同樣跳過清檔——平行進度不該被自動清檔抹掉，方向安全。
  */
 export function hasUnincorporatedProgress(
-  completed: ReadonlySet<string>, points: number,
+  completed: ReadonlySet<string>, points: number, stage: 1 | 2 = 1,
 ): boolean {
+  // 他分頁剛完成 stage1->2 轉換（completed/points 恰與本地相同）時
+  // 只比對主檔會漏掉，WIN 自動清檔連 stage 一併抹掉（第108輪稽核）
+  try {
+    if (stage === 1 && localStorage.getItem(STAGE_KEY) === '2') return true;
+  } catch { /* 讀取失敗不擋清檔 */ }
   const disk = loadSave();
   if (disk) {
     if (disk.points > points) return true;
@@ -323,6 +328,12 @@ export function hasUnincorporatedProgress(
     }
   } catch { /* 讀取失敗不擋清檔 */ }
   return false;
+}
+/** WIN 跳過自動清檔（磁碟有未併入推進）後補設 progress 旗標：
+ * storage 事件漏接/bfcache 還原時旗標可能缺席，shutdown syncSession
+ * 無 pending 可走 resync、會把本地清零複本寫回 session（第108輪） */
+export function noteExternalProgress(): void {
+  externalProgressPending = true;
 }
 export function saveStage(stage: 1 | 2): boolean {
   // 外部清檔後舊複本的 stage=2 轉換一律不寫回：唯一呼叫點是 Boss 勝

@@ -250,14 +250,16 @@ export class BootScene extends Phaser.Scene {
         // queue 是已下載處理中、通常自行入 cache，但 process 失敗
         // （decode error）/掛住者不在快照內即整場缺席——一併納入並給
         // queuedAt=now 的 25 秒寬限，入 cache 者 drain 時 prune、
-        // 不重複下載，逾時未入 cache 才重 queue。inflight 同理 prune
+        // 不重複下載，逾時未入 cache 才重 queue。inflight（尚在下載、
+        // 上限約 32 張）同理給寬限，否則 Menu create 立即 re-queue
+        // 重複下載同一份（第108輪稽核）
         const sets = this.load as unknown as Record<string,
           Phaser.Structs.Set<Phaser.Loader.File>>;
         for (const setName of ['list', 'inflight', 'queue']) {
           for (const f of sets[setName].getArray()) {
             if (typeof f.url !== 'string') continue;
             bootPending.push({ type: f.type, key: f.key, url: f.url,
-              config: f.config, queuedAt: setName === 'queue' ? now : 0,
+              config: f.config, queuedAt: setName === 'list' ? 0 : now,
               failedAt: 0 });
           }
         }
