@@ -296,6 +296,34 @@ export function isStaleLineage(): boolean {
   return externalClearPending
     || (baselineEpoch !== null && readEpoch() !== baselineEpoch);
 }
+/**
+ * 磁碟上有本複本尚未併入的他分頁推進（同血統、epoch 未變）：WIN 自動
+ * 清檔前查，否則整包清零抹掉他分頁剛存的分數/完成（不可逆）。
+ * 不可改查 externalProgressPending：saveGame 已 union 併入後旗標仍保留
+ * 待大廳 resync 更新複本，直接查會誤擋正常 WIN 清檔。重讀磁碟比對：
+ * disk 完成 id 不在本複本、或 disk 分數高於本複本分數即未併入。
+ * 本分頁 saveGame 曾把他分頁高分 union 進磁碟時 disk 亦高於本地
+ * score，同樣跳過清檔——平行進度不該被自動清檔抹掉，方向安全。
+ */
+export function hasUnincorporatedProgress(
+  completed: ReadonlySet<string>, points: number,
+): boolean {
+  const disk = loadSave();
+  if (disk) {
+    if (disk.points > points) return true;
+    for (const id of disk.completed) if (!completed.has(id)) return true;
+  }
+  try {
+    const extraStr = localStorage.getItem(STAGE2_COMPLETED_KEY) ?? '[]';
+    const extra = (extraStr.length > 4096 ? [] : JSON.parse(extraStr)) as unknown;
+    if (Array.isArray(extra)) {
+      for (const id of sanitizeStage2Extra(extra)) {
+        if (!completed.has(id)) return true;
+      }
+    }
+  } catch { /* 讀取失敗不擋清檔 */ }
+  return false;
+}
 export function saveStage(stage: 1 | 2): boolean {
   // 外部清檔後舊複本的 stage=2 轉換一律不寫回：唯一呼叫點是 Boss 勝
   // 轉換，pending/epoch mismatch 當下呼叫者必為舊血統複本，合法新

@@ -336,6 +336,7 @@ export class MenuScene extends Phaser.Scene {
     this.selectionNext = true;
     this.loadReady = false;
     this.children.removeAll(true); // 舊 ticker 靠 active/page 守衛自清
+    this.bracket = null; // 已銷毀參照不清，新頁 bracket 全缺時 moveSelection 對死物件 setX
     this.versionText = null;
     // 版本字 sprite(4) 僅 SCREEN_TITLE 幀段（score ch4 cast1 m302，loc (495,381)
     // 100x16）；load 時 visible=0、Shift+V 切換，離開標題 ch4 換 kirby_dots 不再顯示。
@@ -589,9 +590,12 @@ export class MenuScene extends Phaser.Scene {
     }
   }
 
-  private makeBracket(x: number, y: number, frames: string[]): void {
+  private makeBracket(x: number, y: number, frames: string[], slot?: number): void {
     const avail = frames.filter((f) => this.textures.exists(f));
-    const depth = this.imgDepth++;
+    const depth = slot ?? this.imgDepth++;
+    // 缺幀重建前先移除同幀舊登記：否則每到一幀登記倍增、缺 3 幀
+    // 共重建 6 次；bracket key 在 Menu 無其他用途，整批移除安全
+    this.lateGui = this.lateGui.filter((e) => !frames.includes(e.key));
     frames.filter((f) => !this.textures.exists(f)).forEach((f) =>
       this.registerLateGui(f, () => { // 缺幀遲到：銷毀降級 bracket 重建全幀
         // 三幀全缺期間 bracket=null、moveSelection 只改 selectionNext：
@@ -600,8 +604,7 @@ export class MenuScene extends Phaser.Scene {
           : (x === 240 || x === 360) && this.page !== 'title' && this.page !== 'loadgame'
             ? (this.selectionNext ? 360 : 240) : x;
         this.bracket?.destroy(); this.bracket = null;
-        this.imgDepth = depth; // 重建沿用原 depth 槽
-        this.makeBracket(curX, y, frames);
+        this.makeBracket(curX, y, frames, depth); // 重建沿用原 depth 槽，不回捲 imgDepth
       }));
     if (!avail.length) return;
     this.bracket = this.add.image(x, y, avail[0]).setDepth(depth);

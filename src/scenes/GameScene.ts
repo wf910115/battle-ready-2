@@ -8,7 +8,7 @@ import { EFFECT_SEQUENCES } from '../data/effectSequences';
 import { FRAME_REG } from '../data/frameReg';
 import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
-import { clearSave, getSession, isStaleLineage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
+import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile } from './BootScene';
 import {
@@ -1793,9 +1793,11 @@ export class GameScene extends Phaser.Scene {
     this.inBossLevel = false; // 離開 Boss 關（HUD 銷毀）
     this.bossBarShown = false;
     this.clearScreen();
-    // 結算期間他分頁已清檔重打（新血統）：本分頁自動清檔會抹掉新進度，
-    // 舊血統只清本地顯示、shutdown syncSession 走 clear resync 對齊磁碟
-    if (!isStaleLineage()) {
+    // 結算期間他分頁已清檔重打（新血統）或同血統推進了本複本未併入的
+    // 進度：本分頁自動清檔會抹掉該進度，只清本地顯示、shutdown
+    // syncSession 走 resync 對齊磁碟
+    if (!isStaleLineage()
+      && !hasUnincorporatedProgress(this.completed, this.score)) {
       clearSave();
       resetSession(); // session 同步清零（比照 Menu NEWGAME），不留 stage2 殘值
     }
@@ -1896,6 +1898,10 @@ export class GameScene extends Phaser.Scene {
   private screenBracket(x: number, y: number, frames: string[]): void {
     const avail = frames.filter((f) => this.textures.exists(f));
     const wait = this.screenWait;
+    // 缺幀重建前先移除同幀舊登記：否則每到一幀登記倍增、缺 3 幀
+    // 共重建 6 次（畫面正確屬 churn，screenObjs 累積已銷毀參照）
+    this.lateScreen = this.lateScreen.filter(
+      (e) => !(e.wait === wait && frames.includes(e.key)));
     frames.filter((f) => !this.textures.exists(f)).forEach((f) =>
       this.lateScreen.push({ wait, key: f, build: () => {
         this.screenBracketImg?.destroy(); this.screenBracketImg = null;
@@ -4095,7 +4101,10 @@ export class GameScene extends Phaser.Scene {
     const key = `flash-popup-${id}`;
     for (const other of Object.keys(FLASH_POPUP)) {
       if (other === id || this.flashPopupLoading.has(other)) continue;
-      if (this.popupAlien?.id === other && this.popupFlashShown) continue;
+      // 彈窗英雄圖集不淘汰（含靜圖 fallback 顯示期與遲到換圖瞬間：
+      // onPopupFlashReady 先接力載 wanted 再播，popupFlashShown 尚 false
+      // 時淘汰會把剛到達的本位圖集移除、整窗停在靜圖）
+      if (this.popupAlien?.id === other) continue;
       const k = `flash-popup-${other}`;
       if (this.textures.exists(k)) this.textures.remove(k);
     }
@@ -4371,7 +4380,12 @@ export class GameScene extends Phaser.Scene {
       && !this.worldFrozen && !this.changeLevelPhase
       && !this.transform.busy && !this.transform.transformed && !this.player.form
       && !this.player.busy && !this.pendingPlayerAction && !this.inputLocked()
-      && !this.transform.nameOverlayActive) { // 輪盤/SELECT/變身中 stage 翻轉會使 selected 改指他人、已變身型態與新 stage 不一致；攻擊/死亡序列/INTRO 倒數/TIME_UP/DEACTIVATE 中翻 stage 會 loadMap 重置位置但序列與 countdown 回呼未取消（死亡序列在起點續播、ready/go 與鎖定重疊）；pending 保留、閒置後自動 resync
+      && !this.attackQueued
+      && !this.keys.LEFT.isDown && !this.keys.A.isDown
+      && !this.keys.RIGHT.isDown && !this.keys.D.isDown
+      && !this.keys.UP.isDown && !this.keys.W.isDown
+      && !this.keys.DOWN.isDown && !this.keys.S.isDown
+      && !this.transform.nameOverlayActive) { // 走動中 stage 翻轉 resync 會 loadMap 把玩家傳送回起點：等停下再套用，pending 保留 // 輪盤/SELECT/變身中 stage 翻轉會使 selected 改指他人、已變身型態與新 stage 不一致；攻擊/死亡序列/INTRO 倒數/TIME_UP/DEACTIVATE 中翻 stage 會 loadMap 重置位置但序列與 countdown 回呼未取消（死亡序列在起點續播、ready/go 與鎖定重疊）；pending 保留、閒置後自動 resync
       const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
       if (sess) {
         const prevStage = this.stage;
