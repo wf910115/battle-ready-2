@@ -3,4 +3,16 @@
 <link rel="icon" href="data:," />
 <title>Battle Ready: Ultimate Alien</title>
 <style>html,body{margin:0;height:100%;background:#1c211b;display:flex;align-items:center;justify-content:center}canvas{image-rendering:pixelated;touch-action:none}html,body{overscroll-behavior:none}</style>
-</head><body><div id="game"></div><script type="module" src="/src/main.ts"></script></body></html>
+</head><body><div id="game"></div><script type="module" src="/src/main.ts"></script><script>
+// 整數倍放大：600x400 原生畫面以 1x/2x/3x 整數倍顯示，配合
+// image-rendering:pixelated 保持像素銳利不模糊（2026-12-22 用戶回報
+// 線上版畫質不如本機；非整數縮放會糊，整數倍不會）
+function fitCanvas(){
+  const c=document.querySelector('canvas'); if(!c) return;
+  const k=Math.max(1,Math.floor(Math.min(innerWidth/600,innerHeight/400)));
+  const w=Math.min(innerWidth,600*k), h=w*400/600;
+  c.style.width=w+'px'; c.style.height=h+'px';
+}
+new MutationObserver(fitCanvas).observe(document.getElementById('game'),{childList:true});
+addEventListener('resize',fitCanvas);
+</script></body></html>
