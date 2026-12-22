@@ -97,13 +97,28 @@ export function evictLoaderFile(
   load: Phaser.Loader.LoaderPlugin, type: string, key: string): void {
   const l = load as unknown as Record<string,
     Phaser.Structs.Set<Phaser.Loader.File> | undefined>;
-  for (const setName of ['list', 'inflight']) { // queue 中者即將入 cache，不踢
+  // queue 一併踢（第128輪）：queue 為下載後解碼階段（image blob
+  // onload/audio decodeAudioData），皆無 timeout、回呼永不觸發時
+  // 檔案永停 queue，keyExists 使每次重試被靜默丟棄成假重試循環
+  // （drain/ensure/popup/BGM 全受影響）。呼叫端皆在 25 秒 stall/
+  // 冷卻後才 evict，正常即將入 cache 者不誤踢；drain 無條件 evict
+  // 誤踢 ensure 新鮮 queue 檔僅多一次下載（onErr 身分判定防誤標）
+  for (const setName of ['list', 'inflight', 'queue']) {
     const set = l[setName];
     if (!set) continue;
     for (const f of set.getArray()) {
       if (f.type !== type || f.key !== key) continue;
       f.resetXHR(); // 先拆 onload/onerror，防 abort 後回呼 nextFile
       try { f.xhrLoader?.abort(); } catch { /* 已完成 */ }
+      if (setName === 'queue') {
+        // 中和遲到解碼回呼，防舊檔遲到完成時 fileProcessComplete
+        // 重複 addToCache/filecomplete 誤清新 attempt 監聽
+        const data = (f as unknown as { data?: HTMLImageElement }).data;
+        if (data) { data.onload = null; data.onerror = null; }
+        const ff = f as unknown as Record<string, unknown>;
+        ff.onProcessComplete = () => { /* evicted */ };
+        ff.onProcessError = () => { /* evicted */ };
+      }
       set.delete(f);
     }
   }

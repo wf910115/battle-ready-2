@@ -1669,6 +1669,11 @@ export class GameScene extends Phaser.Scene {
    * stepLag 回到該步的邏輯幀（第127輪，同第125輪 fxAfter 中央減 lag；
    * 無掉幀 stepLag 恆 0、恆等）。哨兵值（=0 清除/null）不經此 helper */
   private logicalFrame(): number { return this.gameFrame - this.stepLag; }
+  /** fx 域邏輯幀（第128輪讀取端 logical 化）：aiBusyUntil 寫入已
+   * backdate，AI/碰撞步內讀取須同減 stepLag，否則批次補步第 1 步
+   * 就以批次末 fxFrame 判定 busy 過期（waiting/影格/hit 重入早
+   * 1-2 步釋放）；stepLag=0 恆等 */
+  private logicalFxFrame(): number { return this.fxFrame - this.stepLag; }
 
   /**
    * 以原版幀數排程狀態事件（gameFrame 域，class_Game 狀態齡
@@ -3635,7 +3640,7 @@ export class GameScene extends Phaser.Scene {
     if (delay > 0) {
       const act = e.hp <= 0 ? 'dead' : 'hit';
       const curHit = e.isBoss ? e.bossState === 'hit'
-        : e.getData('animBusyAction') === 'hit' && this.fxFrame < (e.aiBusyUntil ?? 0);
+        : e.getData('animBusyAction') === 'hit' && this.logicalFxFrame() < (e.aiBusyUntil ?? 0);
       const pending = e.getData('pendingAction') as string | null;
       if (act === 'hit' && (curHit || pending)) return;
       if (act === 'dead' && pending === 'dead') return;
@@ -3695,7 +3700,7 @@ export class GameScene extends Phaser.Scene {
     if (e.isBoss && e.bossState === 'hit') return;
     // queueAction（1_69.ls）：currAction 已是 HIT 時直接 return，第二次受擊
     // 只扣血/面向（上方已處理），不重啟 HIT 序列/後退/busy 計時。
-    if (e.getData('animBusyAction') === 'hit' && this.fxFrame < (e.aiBusyUntil ?? 0)) return;
+    if (e.getData('animBusyAction') === 'hit' && this.logicalFxFrame() < (e.aiBusyUntil ?? 0)) return;
     if (e.isBoss) {
       // HIT priority3 > ATTACK2（1_158.ls）：立即中斷 melee/laser/approach/
       // avoid/idle，AI 轉 WAITING（1_64.ls:389-391）；hit repeat4 影格 4f/busy 5f（1_136.ls）
@@ -3871,7 +3876,7 @@ export class GameScene extends Phaser.Scene {
   private consumeEnemyPending(e: Enemy): void {
     const act = e.getData('pendingAction') as string | null;
     if (!act || e.aiDead || !e.active) return;
-    if (this.gameFrame < ((e.getData('pendingDue') as number) ?? 0)) return;
+    if (this.logicalFrame() < ((e.getData('pendingDue') as number) ?? 0)) return; // 讀取端 logical（第128輪）
     e.setData('pendingAction', null);
     this.startEnemyHit(e);
   }
@@ -3896,7 +3901,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private inputLocked(): boolean {
-    return this.gameFrame < this.inputLockFrame;
+    return this.logicalFrame() < this.inputLockFrame; // 碰撞步 markerUpdate 受益，其餘呼叫 stepLag=0 不變（第128輪）
   }
 
   /** 鎖輸入 N 幀：以 gameFrame 計，與狀態序列同一時鐘（切分頁/卡頓不脫節；
@@ -5621,7 +5626,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateEnemyAnim(e: Enemy): void {
-    const busy = this.fxFrame < (e.aiBusyUntil ?? 0);
+    const busy = this.logicalFxFrame() < (e.aiBusyUntil ?? 0);
     // moveBy 即時位移後 velocity 恆零，run/ready 依 AI 狀態（RUN/READY action）
     const action: ActionName = e.aiDead ? 'dead'
       : busy ? ((e.getData('animBusyAction') as ActionName) ?? 'attack')
@@ -5655,17 +5660,17 @@ export class GameScene extends Phaser.Scene {
   /** update（1_64.ls）：busy 且非 WAITING -> WAITING；決策計時；狀態更新 */
   private updateEnemyAI(e: Enemy): void {
     if (!e.aiState) this.initEnemyAI(e);
-    const busy = this.fxFrame < (e.aiBusyUntil ?? 0);
+    const busy = this.logicalFxFrame() < (e.aiBusyUntil ?? 0);
     if (busy && e.aiState !== 'waiting') {
       this.aiSetState(e, 'waiting');
       e.setVelocity(0, 0);
     }
     if (e.aiState === 'idle') {
-      if (this.gameFrame >= (e.aiLastChoiceAt ?? 0) + (e.aiChoiceDelay ?? 0)) {
+      if (this.logicalFrame() >= (e.aiLastChoiceAt ?? 0) + (e.aiChoiceDelay ?? 0)) {
         this.aiSelectAction(e);
       }
     } else if (e.aiState === 'approaching' || e.aiState === 'avoiding') {
-      if (this.gameFrame >= (e.aiLastChoiceAt ?? 0) + (e.aiChoiceDelay ?? 0)) {
+      if (this.logicalFrame() >= (e.aiLastChoiceAt ?? 0) + (e.aiChoiceDelay ?? 0)) {
         if (Phaser.Math.Between(1, 100) > 75) this.aiStartAvoid(e);
         else this.aiSelectAction(e);
       }
@@ -5674,7 +5679,7 @@ export class GameScene extends Phaser.Scene {
       case 'waiting':
         // updateAI 先於 updateEnemies（1_158.ls）：busy 結束幀 AI 仍見 busy，
         // 下一幀才 startIdle（嚴格大於；動畫該幀已切 ready 不受影響）
-        if (this.fxFrame > (e.aiBusyUntil ?? 0)) this.aiStartIdle(e);
+        if (this.logicalFxFrame() > (e.aiBusyUntil ?? 0)) this.aiStartIdle(e);
         break;
       case 'approaching':
         this.aiUpdateApproach(e);
@@ -5849,7 +5854,7 @@ export class GameScene extends Phaser.Scene {
     switch (e.bossState) {
       case 'idle': { // updateIdle：gameFrame>=lastChoiceAt+choiceDelay 才 selectAction
         body.setVelocity(0, 0);
-        if (this.gameFrame < (e.bossLastChoiceAt ?? 0) + (e.bossChoiceDelay ?? 0)) break;
+        if (this.logicalFrame() < (e.bossLastChoiceAt ?? 0) + (e.bossChoiceDelay ?? 0)) break;
         this.bossSelectAndStep(e, inMelee, inLaser, dir, actionOnly);
         break;
       }
@@ -5874,7 +5879,7 @@ export class GameScene extends Phaser.Scene {
       case 'avoid': {
         // 週期重決策（1_64.ls:397-405）：到期 25% avoid、75% selectAction，
         // 在當幀移動之前執行；重決策後若已離開 approach/avoid 不再移動
-        if (this.gameFrame >= (e.bossLastChoiceAt ?? 0) + (e.bossChoiceDelay ?? 0)) {
+        if (this.logicalFrame() >= (e.bossLastChoiceAt ?? 0) + (e.bossChoiceDelay ?? 0)) {
           if (Phaser.Math.Between(1, 100) > 75) this.bossStartAvoid(e);
           else {
             this.bossSelectAndStep(e, inMelee, inLaser, dir, actionOnly);

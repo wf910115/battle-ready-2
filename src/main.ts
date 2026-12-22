@@ -45,7 +45,9 @@ let audioRetryArmed = false;
 // 前景與 onstatechange 共用，見下）
 function resumeAudioContext(): void {
   const ctx = (game.sound as Phaser.Sound.WebAudioSoundManager).context;
-  if (ctx && ctx.state !== 'running') {
+  // closed 為終態（僅 game.destroy 會 close、本專案不 destroy），
+  // resume 必 reject；不守衛則 armRetry 每按一鍵無限重試（第128輪）
+  if (ctx && ctx.state !== 'running' && ctx.state !== 'closed') {
       // resume 失敗（行動裝置 interrupted 需手勢）時 resumeAll 建的
       // source 不出聲但 isPlaying=true，loop 保險永不觸發、BGM 永久
       // 靜音；掛一次性手勢再 resume+resumeAll 自癒。手勢重試須同步
@@ -69,8 +71,8 @@ function resumeAudioContext(): void {
               // AudioManager 守衛使死聲道永不回收；自癒成功同步清
               (game.sound as { locked: boolean }).locked = false; // 型別唯讀，執行期為一般屬性
               if (!document.hidden) game.sound.resumeAll();
-            } else armRetry();
-          }).catch(() => armRetry());
+            } else if (ctx.state !== 'closed') armRetry();
+          }).catch(() => { if (ctx.state !== 'closed') armRetry(); });
         };
         document.addEventListener('pointerdown', retry);
         document.addEventListener('keydown', retry);
