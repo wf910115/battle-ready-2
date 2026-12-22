@@ -45,6 +45,8 @@ import type Phaser from 'phaser';
 export interface FlashFrameDriver {
   after(frames: number, fn: () => void): void;
   onTick(cb: () => void): () => void;
+  /** 目前 main.frame（絕對錨定算幀用，見 playFlashAnim） */
+  now(): number;
 }
 
 export function playFlashAnim(
@@ -58,7 +60,12 @@ export function playFlashAnim(
   // （彈窗第二輪只播約 1/3 就重啟，2026-12-22 用戶回報）
   const regKey = `flashAnim:${key}`;
   const prev = scene.data.get(regKey) as Phaser.GameObjects.Image | undefined;
-  if (prev && prev.active) prev.destroy();
+  if (prev) {
+    // 先停舊 ticker 再銷毀（不靠下一 tick 的 active 檢查，舊 ticker
+    // 在銷毀當幀若已被排入同批 tick 清單仍會多步進一次）
+    (prev.getData('flashStop') as (() => void) | undefined)?.();
+    if (prev.active) prev.destroy();
+  }
   const frames = expandFlashSeq(anim);
   const img = scene.add.image(x, y, key,
     scene.textures.get(key).has(String(frames[0])) ? frames[0] : undefined);
@@ -72,26 +79,38 @@ export function playFlashAnim(
   });
   if (opts.depth !== undefined) img.setDepth(opts.depth);
   if (opts.scrollFactor0) img.setScrollFactor(0);
-  let i = 0;
   // main.frame 域驅動（1_80.ls screen.update 全域主幀）：呼叫端必填
   // 注入 main 域 ticker/排程，popup/載入期間照跑、卡頓慢放不跳幀；
   // 不提供牆鐘 fallback（漏傳 driver 靜默退回牆鐘違反 tempo 語意）
+  // 幀索引以起始 mainFrame 絕對錨定計算（第137輪）：原增量 i++
+  // 在 ticker 被重複註冊/同批 tick 清單重複呼叫時會倍速跳幀，
+  // 用戶回報彈窗對話第一輪完整、第二輪只講兩行就重頭；絕對錨定
+  // 下 step 同幀被呼叫幾次結果都相同（冪等），loop 每輪恆為
+  // frames.length 主幀，不受驅動重複註冊影響
   const start = () => {
-    if (img.getData('flashStarted')) return; // 防重複註冊 ticker 雙驅動跳幀
+    if (img.getData('flashStarted')) return; // 防重複註冊 ticker 雙驅動
     img.setData('flashStarted', true);
+    const anchor = opts.driver.now();
     let stop: () => void = () => {};
     const step = () => {
       if (!img.active) { stop(); return; }
-      i++;
-      if (i >= frames.length) {
-        if (!opts.loop) { stop(); return; } // 停在最後一幀
-        i = 0;
+      const elapsed = opts.driver.now() - anchor;
+      if (elapsed < 0) return; // mainFrame 重置（場景重入）舊 ticker 自清前不亂跳
+      let i: number;
+      if (opts.loop) {
+        i = elapsed % frames.length;
+      } else if (elapsed >= frames.length - 1) {
+        i = frames.length - 1; // 停在最後一幀（原版 SWF 末幀 stop）
+        stop();
+      } else {
+        i = elapsed;
       }
       // 圖集幀索引溢出保險（seq 與圖集格數不一致時 Phaser 退回首幀
       // 閃爍）：不存在的幀停在上一幀定格，不崩潰（安全 fallback）
       if (scene.textures.get(key).has(String(frames[i]))) img.setFrame(frames[i]);
     };
     stop = opts.driver.onTick(step);
+    img.setData('flashStop', stop); // 同 key 新實例建立時立即停舊 ticker
   };
   // delayFrames：先停在第 1 幀（如彈窗 INFO 第 2 幀才 goToFrame+play，1_114.ls）
   if (opts.delayFrames) {

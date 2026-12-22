@@ -28,7 +28,13 @@ const AUDIO_KEYS = new Set([
   'b10_menurollover', 'b10_negativeselection',
 ]);
 const STALL_MS = 25000;
-const inFlight = new Map<string, number>();
+// inFlight 存 attempt 身分（第137輪）：舊場景 queue 後未啟動
+// （FILE_PENDING）就離場，shutdown 清 loader list 使該檔永不下載，
+// 原只記時間戳會擋新場景重試整整 25 秒（pending 補播窗內音檔
+// 永遠不來）；換場景且舊檔仍 PENDING/無 file 時接管立即重 queue。
+// LOADING 者 XHR 續跑入 cache，不接管避免重複下載
+interface AudioAttempt { at: number; scene: Phaser.Scene; file?: Phaser.Loader.File }
+const inFlight = new Map<string, AudioAttempt>();
 const failedAt = new Map<string, number>();
 // orphan loaderror/filecomplete 清理，鍵加場景前綴（舊場景殘留
 // closure 的 off() 無害）；新 attempt 註冊前 off 上一 attempt
@@ -36,16 +42,25 @@ const cleanups = new Map<string, () => void>();
 
 export function ensureAudioFile(scene: Phaser.Scene, key: string): void {
   if (!AUDIO_KEYS.has(key) || scene.cache.audio.exists(key)) return;
-  const t = inFlight.get(key);
-  if (t !== undefined && performance.now() - t <= STALL_MS) return;
+  const prev = inFlight.get(key);
+  if (prev && performance.now() - prev.at <= STALL_MS) {
+    const deadPending = prev.scene !== scene
+      && (!prev.file || prev.file.state === 10); // FILE_PENDING：未啟動即離場已死
+    if (!deadPending) return;
+    // 接管：off 舊場景 attempt 的 listener（其 loader 已 shutdown，
+    // off 無害），下方以本場景重新 queue
+    cleanups.get(`${prev.scene.sys.settings.key}:${key}`)?.();
+    cleanups.delete(`${prev.scene.sys.settings.key}:${key}`);
+  }
   const f = failedAt.get(key);
   if (f !== undefined && performance.now() - f <= STALL_MS) return;
-  inFlight.set(key, performance.now());
+  const attempt: AudioAttempt = { at: performance.now(), scene };
+  inFlight.set(key, attempt);
   const ck = `${scene.sys.settings.key}:${key}`;
   const onComplete = (): void => {
     scene.load.off('loaderror', onErr);
     cleanups.delete(ck);
-    inFlight.delete(key);
+    if (inFlight.get(key) === attempt) inFlight.delete(key);
   };
   let myFile: Phaser.Loader.File | undefined;
   const onErr = (file: Phaser.Loader.File): void => {
@@ -55,7 +70,7 @@ export function ensureAudioFile(scene: Phaser.Scene, key: string): void {
     cleanups.delete(ck);
     // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
     scene.load.off(`filecomplete-audio-${key}`, onComplete);
-    inFlight.delete(key);
+    if (inFlight.get(key) === attempt) inFlight.delete(key);
     failedAt.set(key, performance.now()); // 冷卻後 pending 分支自動重試
     console.warn(`[ensureAudio] 音檔載入失敗，已略過並使用 fallback：${key}`);
   };
@@ -69,5 +84,6 @@ export function ensureAudioFile(scene: Phaser.Scene, key: string): void {
   evictLoaderFile(scene.load, 'audio', key); // stall 掛住舊檔不擋重試
   scene.load.audio(key, `assets/audio/${key}.wav`);
   myFile = queuedLoaderFile(scene.load, 'audio', key);
+  attempt.file = myFile; // 跨場景接管判定 FILE_PENDING 用（第137輪）
   scene.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
 }

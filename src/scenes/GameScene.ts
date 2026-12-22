@@ -1788,10 +1788,11 @@ export class GameScene extends Phaser.Scene {
 
   /** playFlashAnim 的 main 域驅動（delayFrames/逐幀皆 main.frame） */
   private mainFrameDriver(): { after: (f: number, fn: () => void) => void;
-    onTick: (cb: () => void) => () => void } {
+    onTick: (cb: () => void) => () => void; now: () => number } {
     return {
       after: (f, fn) => this.afterMainFrames(f, fn, true),
       onTick: (cb) => this.onMainTick(cb),
+      now: () => this.mainFrame,
     };
   }
 

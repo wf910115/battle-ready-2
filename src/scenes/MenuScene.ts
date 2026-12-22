@@ -388,7 +388,7 @@ export class MenuScene extends Phaser.Scene {
         { origin: [300 / 600, 120 / 241], displaySize: [600, 225],
           depth: -1, // 遲到加入須仍在 kirby_dots/標題/文字之下
           driver: { after: (f, fn) => this.afterMainFrames(f, fn),
-            onTick: (cb) => this.onMainTick(cb) } });
+            onTick: (cb) => this.onMainTick(cb), now: () => this.mainFrame } });
       if (late) this.introFlashShownGen = this.pageGen;
       if (late && fb?.active) { fb.destroy(); if (this.introFallback === fb) this.introFallback = null; }
     };
@@ -572,7 +572,7 @@ export class MenuScene extends Phaser.Scene {
       const flash = playFlashAnim(this, 300, 160, 'flash-intro_anim', FLASH_INTRO_ANIM,
         { origin: [300 / 600, 120 / 241], displaySize: [600, 225],
           driver: { after: (f, fn) => this.afterMainFrames(f, fn),
-            onTick: (cb) => this.onMainTick(cb) } });
+            onTick: (cb) => this.onMainTick(cb), now: () => this.mainFrame } });
       if (flash) this.introFlashShownGen = this.pageGen;
       if (!flash) {
         // 圖集進遊戲時已移除釋放約 33MiB（GameScene.create），回 INTRO
@@ -605,7 +605,7 @@ export class MenuScene extends Phaser.Scene {
               { origin: [300 / 600, 120 / 241], displaySize: [600, 225],
                 depth: -1,
                 driver: { after: (f, fn) => this.afterMainFrames(f, fn),
-                  onTick: (cb) => this.onMainTick(cb) } });
+                  onTick: (cb) => this.onMainTick(cb), now: () => this.mainFrame } });
             if (late) this.introFlashShownGen = gen;
             if (late && fallback?.active) { fallback.destroy(); if (this.introFallback === fallback) this.introFallback = null; }
             return;
