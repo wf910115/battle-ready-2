@@ -281,7 +281,16 @@ export function drainBootPending(scene: Phaser.Scene): void {
     // 且 ensure 檔被殺重下載、失敗時 ensure 端卡 25 秒。state
     // 10/11/14 存活者借用（queued=true 確保 load.start 啟動 list 中
     // 借用檔）；12/13/16/17/18 落入 evict+自有 queue
-    if (preExisting && [10, 11, 14].includes(preExisting.state)) {
+    // 同一支舊檔掛死逾 25 秒（state 11 連線掛死/14 解碼回呼永不
+    // 觸發）不可再借用續命（第146輪，第144輪回歸）：queuedAt 到期
+    // 後 preExisting 正是 f.file/borrowedFile 本人，借用會重置
+    // queuedAt、每輪 recheck 無限續命永不 evict。state 10 排隊
+    // backlog 合法等待維持借用；身分不同的新鮮 ensure 檔照借
+    const sameStale = !!preExisting
+      && (preExisting === f.file || preExisting === f.borrowedFile)
+      && !!f.queuedAt && now - f.queuedAt > 25000
+      && [11, 14].includes(preExisting.state);
+    if (preExisting && [10, 11, 14].includes(preExisting.state) && !sameStale) {
       f.file = undefined; f.borrowedFile = preExisting;
       f.queuedScene = scene; f.queuedAt = now; queued = true;
       continue;
@@ -311,6 +320,13 @@ export function drainBootPending(scene: Phaser.Scene): void {
           const ix = bootPending.findIndex((x) => x.type === 'text'
             && x.key === f.key);
           if (ix >= 0) bootPending.splice(ix, 1); // 已 parse 入 json，prune
+        } else if (bootPending.includes(f)) {
+          // 內容壞比照首迴圈寫冷卻（第146輪）：原不寫 failedAt，
+          // state 17 不命中判死分支、每輪 recheck 立即 re-queue
+          // 無限重抓壞內容（部署缺 level JSON 回 HTML 即永續循環）
+          f.failedAt = performance.now(); f.queuedAt = 0;
+          f.file = undefined; f.borrowedFile = undefined;
+          f.queuedScene = undefined;
         }
       };
       bootTextCleanup.set(f.key,

@@ -274,7 +274,10 @@ export class MenuScene extends Phaser.Scene {
         ? this.add.image(300, 200, 'gui-black').setDisplaySize(600, 400)
         : this.add.rectangle(300, 200, 600, 400, 0x000000);
     obj.setDepth(1000).setAlpha(alphas[0]);
-    let i = 0;
+    // i=-1：show() 由事件呼叫不在 drain 內，下個 update ticker 先於
+    // render 執行，i=0 會先推到 alphas[1]、全黑首幀永不上畫面只剩
+    // 3 幀（第146輪；Game 版在 drain 內建立故正確 4 幀）
+    let i = -1;
     const unsub = this.onMainTick(() => {
       i++;
       if (!obj.active || this.page !== page || i >= alphas.length) { unsub(); obj.destroy(); return; }
@@ -540,7 +543,9 @@ export class MenuScene extends Phaser.Scene {
       };
       loadImg(300, 'gui-trans_load_01');
       for (let i = 0; i < 13; i++) loadImg(300 + i * 6, 'gui-load_01');
-      this.afterMainFrames(1, () => {
+      // after 2：pill 由事件建立，下個 update drain 即銷毀會 0 幀
+      // 上畫面；延 1 主幀至少呈現 1 幀再進 WAIT（第146輪）
+      this.afterMainFrames(2, () => {
         if (this.page !== 'loadgame' || this.loadReady) return;
         loadObjs.forEach((o) => o.destroy());
         this.loadReady = true;

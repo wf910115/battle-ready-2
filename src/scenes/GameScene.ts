@@ -3450,6 +3450,9 @@ export class GameScene extends Phaser.Scene {
    */
   private alienAttack(dir: 1 | -1, form: NonNullable<typeof this.player.form>): void {
     const token = ++this.attackSeq;
+    // at 回呼在 fx drain 到期步執行、fxFrame 為步內邏輯幀，特效
+    // 不可傳 startOffset（與 ben/diamondhead onHitFrame 批次末
+    // overdue 不同，傳了雙重位移；第146輪稽核結案）
     const at = (age: number, fn: () => void) => this.fxAfter(age - 1, () => {
       if (token === this.attackSeq) fn(); // 被 HIT/DEAD 中斷（stop）後不觸發
     });
