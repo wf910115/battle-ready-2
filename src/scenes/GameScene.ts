@@ -2892,6 +2892,10 @@ export class GameScene extends Phaser.Scene {
   private explodeBarrel(barrel: Phaser.Physics.Arcade.Image): void {
     if (!barrel.active) return;
     const { x, y } = barrel;
+    // 串流可破壞物破後 broken=true 使子彈迴圈 break、後續子彈穿過；
+    // fallback 桶只 destroy 不設 broken 時，同幀第二發仍被已不存在的
+    // 桶吃掉（payoff+kill，damageBreakable 因 !active 不重複計分）（第147輪）
+    (barrel as Breakable).broken = true;
     barrel.destroy();
     this.score += 50;
     this.explodeBarrelAt(x, y - TILE_SIZE / 2);
@@ -2918,6 +2922,24 @@ export class GameScene extends Phaser.Scene {
     // changeLevelPhase/mission 皆 false 會誤落 cancel 分支在結算期
     // 開輪盤，型態/能量脫鉤（第115輪）
     this.popupQueueSeq++;
+    // 任務進行中他分頁清檔、重打已完成英雄：wasCompleted 以舊血統
+    // 複本判定，240f saveGame delta 不含該 id（相對舊 baseline 非
+    // 新增），新血統磁碟永不記這次完成、回大廳 resync 變未完成。
+    // 結算入口先 resync 換 baseline 為磁碟快照再重算（比照 Boss 門；
+    // 不 loadMap/buildTerminals，240f 回大廳本就會重建）（第147輪）
+    if (this.completed.has(done.id) && isStaleLineage()) {
+      noteExternalProgress(); // 繞 resync 1 秒節流（epoch 檢查在 progress 分支）
+      const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
+      if (sess) {
+        this.completed = new Set(sess.completed);
+        this.score = sess.points;
+        this.displayScore = sess.points;
+        this.scoreTarget = sess.points;
+        this.scoreStart = sess.points;
+        this.scoreTicks = 0;
+        this.stage = sess.stage;
+      }
+    }
     const wasCompleted = this.completed.has(done.id);
     // missionCompleted 原版在 MISSION_COMPLETE 第 240 幀才標記（1_158.ls），
     // 期間以密技跳關不算完成；justBeatMission 只在首次完成時成立
@@ -3886,8 +3908,10 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** setAction(HIT/DEAD) 啟動（1_69.ls）：死亡音效/序列/排程以啟動幀為基準 */
-  private startPlayerHit(startFrame = this.logicalFrame()): boolean { // 預設邏輯幀（第134輪：碰撞步 stepLag>0 整組排程不晚）
-    if (this.player.hp <= 0) {
+  private startPlayerHit(startFrame = this.logicalFrame(), forceDead = false): boolean { // 預設邏輯幀（第134輪：碰撞步 stepLag>0 整組排程不晚）
+    // forceDead：pending DEAD 登記後消費前補血不取消死亡（原版
+    // queueAction DEAD 下一幀無條件 setAction，補血不抹消）（第147輪）
+    if (this.player.hp <= 0 || forceDead) {
       // 外星人 dead reset 先 setState(STATE_TIME_UP) 播 hero_sel，再 b10_death
       //（1_122.ls:35-36）；age13 影子縮小為 CHAR_SIZE[BEN]*2
       if (this.player.form) {
@@ -4017,7 +4041,7 @@ export class GameScene extends Phaser.Scene {
       this.transform.cancelWheelForDeath();
     }
     // force 提前消費時 S=當下幀（不可用未來 due，否則守衛推進負值夾 0 仍正確但語意錯）
-    this.startPlayerHit(Math.min(this.pendingPlayerDue, this.gameFrame));
+    this.startPlayerHit(Math.min(this.pendingPlayerDue, this.gameFrame), act === 'dead');
   }
 
   private inputLocked(): boolean {
@@ -4465,7 +4489,12 @@ export class GameScene extends Phaser.Scene {
       objects.push({ seq: 99998, kind: 'finish', x: this.exitPos[0], y: this.exitPos[1] });
     }
     objects.sort((a, b) => a.seq - b.seq);
-    const playerBusy = this.player.busy || this.transform.busy; // isBusy（1_69/1_88.ls）
+    // pending DEAD 期間視同 busy 擋門/終點/標記：批次補步 step1 致命、
+    // step2 站終點/Boss 門時原 playerBusy=false 會結算/換關清 pending
+    // 逃過死亡；邏輯上下一幀死亡已啟動 busy 本應擋住。pending HIT
+    // 維持原版同幀可觸發語意不擋（第147輪）
+    const playerBusy = this.player.busy || this.transform.busy
+      || this.pendingPlayerAction === 'dead'; // isBusy（1_69/1_88.ls）
     for (const o of objects) {
       if (!onScreen(o.x, o.y)) continue; // isOnScreen(o1.pos)（1_158.ls:954）
       if (o.kind === 'pickup') {
@@ -5029,6 +5058,14 @@ export class GameScene extends Phaser.Scene {
       && !this.keys.DOWN.isDown && !this.keys.S.isDown
       && !this.transform.nameOverlayActive) { // 走動中 stage 翻轉 resync 會 loadMap 把玩家傳送回起點：等停下再套用，pending 保留 // 輪盤/SELECT/變身中 stage 翻轉會使 selected 改指他人、已變身型態與新 stage 不一致；攻擊/死亡序列/INTRO 倒數/TIME_UP/DEACTIVATE 中翻 stage 會 loadMap 重置位置但序列與 countdown 回呼未取消（死亡序列在起點續播、ready/go 與鎖定重疊）；pending 保留、閒置後自動 resync
       this.applyLobbyResync();
+    }
+    // 載入/WIN 畫面停留期間 Flash 圖集重試：入口 ensure 若正值失敗
+    // 冷卻或載入掛死逾 25 秒，原無 recheck、整段停留維持靜圖
+    // fallback；ensure 自帶 exists/in-flight/冷卻守衛，每幀呼叫不
+    // spam，遲到圖由既有 lateScreen 換上（第147輪）
+    if (this.screenWait) {
+      if (this.screenIsWin) this.ensureWinFlash();
+      else this.ensureBenLoadingFlash();
     }
     // popup 判定在原版 update 入口（1_158.ls:303）：本 render 內開窗
     // （markerUpdate）不回頭閘掉 HUD/能量；入口旗標供 transform 兩域用
