@@ -8,6 +8,7 @@ import { EFFECT_SEQUENCES } from '../data/effectSequences';
 import { FRAME_REG } from '../data/frameReg';
 import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
+import { ensureAudioFile } from '../systems/ensureAudio';
 import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, peekDiskStage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, isBootPendingActive, queuedLoaderFile } from './BootScene';
@@ -52,11 +53,8 @@ function flashStillLoading(key: string, exists: boolean): boolean {
 // flashInFlight：shutdown 不 abort XHR）。key -> 開始時刻，逾 25 秒
 // 未到視為失敗允許重 queue（離場期間失敗無 loaderror 通知）
 const mapInFlight = new Map<string, number>();
-const mapFailedAt = new Map<string, number>(); // 模式 A 地圖圖失敗冷卻（同 bgmFailedAt）
-// 任務 BGM 延後載入 in-flight（同 flashInFlight 理由：shutdown 不 abort XHR）
-const bgmInFlight = new Map<string, number>();
-const bgmFailedAt = new Map<string, number>(); // 失敗冷卻：25 秒內不重 queue（防 404 以 30fps 狂重試）
-const flashFailedAt = new Map<string, number>(); // ben_loading/win 圖集失敗冷卻（同 bgmFailedAt）
+const mapFailedAt = new Map<string, number>(); // 模式 A 地圖圖失敗冷卻（同 ensureAudio failedAt）
+const flashFailedAt = new Map<string, number>(); // ben_loading/win 圖集失敗冷卻（同 ensureAudio failedAt）
 const flashPopupFailedAt = new Map<string, number>(); // popup 圖集失敗冷卻跨 create 保留（第125輪：原 mainFrame 計+create 清零，反覆進出 Game 可繞過 25 秒冷卻重打 404）
 
 /** Menu 移除 Game 專用圖集（win/popup/map-*）後同步清 in-flight 記錄：
@@ -610,7 +608,7 @@ export class GameScene extends Phaser.Scene {
   // updateEffects/updateObjects/updateEnemies 守衛），取代 delayedCall/tween
   private fxFrame = 0;
   private fxClock = 0;
-  private fxQueue: { at: number; fn: () => void }[] = [];
+  private fxQueue: { at: number; fn: () => void; late?: boolean }[] = [];
   // fxFrame 手動切幀物件登記（能量球/相撲卡/出口燈/泡泡）：updateFxQueue
   // 每 fx 步依 fxFrame 套幀；銷毀者於套幀時 prune
   private fxAnimObjs = new Set<Phaser.GameObjects.Image>();
@@ -645,15 +643,19 @@ export class GameScene extends Phaser.Scene {
   // handler（方向+密技）以 WeakMap 快取結果防第二次誤判。
   private physicallyDown = new Set<string>();
   private freshPressCache = new WeakMap<KeyboardEvent, boolean>();
+  // repeat 恢復只在失焦/hidden 清空後武裝（第135輪）：create 清空
+  // 與失焦清空原無法區分，按住鍵跨場景（WIN 按住 Space 回 Menu）
+  // 的 repeat 被誤判新按下自動跳頁；未武裝時 repeat 一律擋（第134
+  // 輪前的安全行為），武裝後「repeat 且未登記」必然是 keydown 漏接
+  private repeatRecoveryArmed = false;
   private freshPress(e: KeyboardEvent): boolean {
     const cached = this.freshPressCache.get(e);
     if (cached !== undefined) return cached;
-    let fresh = false;
-    if (!e.isComposing) {
-      const was = this.physicallyDown.has(e.code);
-      this.physicallyDown.add(e.code);
-      fresh = !e.repeat || !was;
-    }
+    // IME 組字中亦登記實體按下：組字結束鍵仍按住時 repeat 不誤判
+    const was = this.physicallyDown.has(e.code);
+    this.physicallyDown.add(e.code);
+    const fresh = !e.isComposing
+      && (!e.repeat || (!was && this.repeatRecoveryArmed));
     this.freshPressCache.set(e, fresh);
     return fresh;
   }
@@ -890,6 +892,7 @@ export class GameScene extends Phaser.Scene {
     this.pendingUntransform = false; this.popupTransformKey = false;
     this.pendingDeactivate = false; this.pendingWheelRelease = false;
     this.xPhysicallyDown = false; this.physicallyDown.clear();
+    this.repeatRecoveryArmed = false; // 跨場景按住的 repeat 不誤判（第135輪）
     this.screenObjs = []; this.screenWait = null; this.screenReady = false;
     this.screenIsWin = false; this.screenBracketUnsub = null; this.screenBracketImg = null; this.lateScreen = []; this.screenImgDepth = 0;
     this.hbSegments = []; this.scoreDigits = []; this.scoreCommas = [];
@@ -1046,14 +1049,14 @@ export class GameScene extends Phaser.Scene {
     const kb = this.input.keyboard!;
     this.keys = kb.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,X') as Record<string, Phaser.Input.Keyboard.Key>;
     kb.on('keydown-X', (event: KeyboardEvent) => {
-      if (event.isComposing) return; // IME 組字不驅動遊戲
+      if (event.isComposing) { this.xPhysicallyDown = true; return; } // IME 組字不驅動遊戲、登記實體按下
       // 失焦 onBlur 視同放開 X（xPhysicallyDown=false）後仍按住回前景：
       // 瀏覽器只送 repeat keydown，原直接 return 致輪盤不重開、須放開
       // 重按（方向鍵/Space 輪詢 isDown 會自動恢復、原版 KeyManager
       // 失焦送 keyUp 後見按下即新 0->1）；repeat 且未登記按下視為新按下
       const wasDown = this.xPhysicallyDown;
       this.xPhysicallyDown = true;
-      if (event.repeat && wasDown) return;
+      if (event.repeat && (wasDown || !this.repeatRecoveryArmed)) return;
       if (this.popupAlien) {
         // popup 期間 X 只登記延遲佇列，不動畫面/音效（1_158.ls:1659-1677）：
         // 外星人 transformPlayerToID=CHAR_BEN 待執行；小班 transformKey=1 待 Activate。
@@ -1117,6 +1120,8 @@ export class GameScene extends Phaser.Scene {
     });
     // 視窗失焦：原版 KeyManager 輪詢失焦送 keyUp（1_77.ls:72-84），輪盤按住中視同放開 X
     const onBlur = () => { this.xPhysicallyDown = false; this.physicallyDown.clear(); this.attackQueued = false;
+      this.repeatRecoveryArmed = true; // 失焦/hidden 清空後 repeat 恢復武裝（第135輪）
+      kb.resetKeys(); // HIDDEN 路徑 Phaser 不 resetKeys（只掛 BLUR），補上防方向/Space 卡住；BLUR 時冪等
       // popup 內按住 X 失焦：KeyManager 失焦送 keyUp（1_77.ls），比照 keyup-X
       // 把 transformKey 轉 pendingDeactivate，關窗 accept 不誤 forceActivate
       if (this.popupAlien && this.popupTransformKey) {
@@ -1130,8 +1135,14 @@ export class GameScene extends Phaser.Scene {
         else this.transform.onXUp(this.time.now);
       } };
     this.game.events.on(Phaser.Core.Events.BLUR, onBlur);
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN,
-      () => this.game.events.off(Phaser.Core.Events.BLUR, onBlur));
+    // 切分頁不送 window blur、Phaser 只 emit HIDDEN（第135輪）：按住
+    // X/方向/Space 切走再放開，keyup 不送達隱藏分頁，殘留 true 致
+    // 輪盤續轉/自動走/連打；hidden 視同失焦送 keyUp（1_77.ls）
+    this.game.events.on(Phaser.Core.Events.HIDDEN, onBlur);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.game.events.off(Phaser.Core.Events.BLUR, onBlur);
+      this.game.events.off(Phaser.Core.Events.HIDDEN, onBlur);
+    });
     kb.on('keyup', (e: KeyboardEvent) => this.physicallyDown.delete(e.code));
     // KeyManager 0->1 才送 keyDown（1_77.ls）：長按不重送，彈窗 toggle/輪盤
     // 手動切換不被 OS 連發速率翻轉；IME 組字同理忽略
@@ -1781,7 +1792,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** 世界排程：frames 幀後執行，凍結條件下不推進（見 fxQueue 註解） */
-  private fxAfter(frames: number, fn: () => void): void {
+  private fxAfter(frames: number, fn: () => void, late = false): void {
     // 中央減 stepLag（第125輪 stepLag 統一）：批次補步時 fxFrame 已推至
     // 批次末，步內同步排程（AI/碰撞/playEffectFrames/damageBreakable/
     // pickupBlink 間接呼叫）截止 backdate 至邏輯幀；drain 回呼內再排程
@@ -1789,7 +1800,7 @@ export class GameScene extends Phaser.Scene {
     // frames-stepLag<=0 同步立即執行為既有 catch-up 語意（多幀依序套用）
     const f = frames - this.stepLag;
     if (f <= 0) { fn(); return; }
-    this.fxQueue.push({ at: this.fxFrame + f, fn });
+    this.fxQueue.push({ at: this.fxFrame + f, fn, late });
   }
 
   /** 累積器上限 3 步（原版 tempo 慢動作語意：機器慢整體慢、不補幀螺旋；
@@ -1858,6 +1869,9 @@ export class GameScene extends Phaser.Scene {
       }
       const due = this.fxQueue.filter((q) => q.at <= this.fxFrame);
       this.fxQueue = this.fxQueue.filter((q) => q.at > this.fxFrame);
+      // late 者同幀排後（第135輪 bot 特效 follow）：特效 showAt 須讀
+      // 同到期幀抖動後的 owner 位置，原入列序在抖動前、恆落後一步
+      due.sort((a, b) => Number(a.late ?? false) - Number(b.late ?? false));
       due.forEach((q) => q.fn());
     }
     this.fxDrainLag = 0;
@@ -2214,7 +2228,7 @@ export class GameScene extends Phaser.Scene {
     let clicked = false;
     let suppressRollover = false;
     const sfx = (key: string, vol: number) => {
-      if (this.cache.audio.exists(key)) audioMgr(this).playSound(key, (vol) * 100, PRI.LOW);
+      audioMgr(this).playSound(key, (vol) * 100, PRI.LOW);
     };
     btn.setInteractive({ useHandCursor: true });
     btn.once('destroy', () => this.input.setDefaultCursor('default')); // hover 中銷毀不殘留手型
@@ -2303,9 +2317,8 @@ export class GameScene extends Phaser.Scene {
     this.screenWait = null;
     this.screenReady = false;
     this.clearScreen();
-    if (this.cache.audio.exists('b10_menubuttondown')) {
-      audioMgr(this).playSound('b10_menubuttondown', (0.4) * 100, PRI.LOW);
-    }
+    audioMgr(this).playSound('b10_menubuttondown', (0.4) * 100, PRI.LOW);
+
     // nextScreen：LoadLevel/LoadBoss 淡出 music_intro（1_97/1_299.ls）；
     // Win 不淡出（1_100.ls）
     if (!this.screenIsWin) {
@@ -2354,40 +2367,7 @@ export class GameScene extends Phaser.Scene {
    *  ensure；未抵達時 playSound 回 0、bgmPending 於 update 遲到補播。
    *  失敗只警告不崩潰，下次進關重試 */
   private ensureBgmTrack(key: string): void {
-    if (this.cache.audio.exists(key)) return;
-    const t = bgmInFlight.get(key);
-    if (t !== undefined && performance.now() - t <= FLASH_STALL_MS) return;
-    const f = bgmFailedAt.get(key);
-    if (f !== undefined && performance.now() - f <= FLASH_STALL_MS) return;
-    bgmInFlight.set(key, performance.now());
-    const onComplete = (): void => {
-      this.load.off('loaderror', onErr);
-      this.loadErrCleanup.delete(`audio:${key}`);
-      bgmInFlight.delete(key);
-    };
-    let myFile: Phaser.Loader.File | undefined;
-    const onErr = (file: Phaser.Loader.File): void => {
-      if (file.key !== key) return;
-      if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
-      this.load.off('loaderror', onErr);
-      this.loadErrCleanup.delete(`audio:${key}`);
-      // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
-      this.load.off(`filecomplete-audio-${key}`, onComplete);
-      bgmInFlight.delete(key);
-      bgmFailedAt.set(key, performance.now()); // 冷卻後 bgmPending 分支自動重試
-      console.warn(`[GameScene] 任務 BGM 載入失敗，已略過並使用 fallback：${key}`);
-    };
-    this.loadErrCleanup.get(`audio:${key}`)?.(); // off 上一 attempt 殘留
-    this.loadErrCleanup.set(`audio:${key}`, () => {
-      this.load.off('loaderror', onErr);
-      this.load.off(`filecomplete-audio-${key}`, onComplete);
-    });
-    this.load.on('loaderror', onErr);
-    this.load.once(`filecomplete-audio-${key}`, onComplete);
-    evictLoaderFile(this.load, 'audio', key); // stall 掛住舊檔不擋重試
-    this.load.audio(key, `assets/audio/${key}.wav`);
-    myFile = queuedLoaderFile(this.load, 'audio', key);
-    this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
+    ensureAudioFile(this, key); // 中央共用（第135輪，原本體搬至 ensureAudio.ts）
   }
 
   /** 一次性長音效播放（第132輪）：cache 缺席登記 pendingSfx 並背景
@@ -2507,9 +2487,8 @@ export class GameScene extends Phaser.Scene {
   private startMission(a: AlienDef): void {
     if (this.mission || this.inBossLevel) return; // 已完成任務可重打（原版標記/彈窗無完成封鎖，masteredhero 為首次完成訊息）
     if (!this.isUnlocked(a)) {
-      if (this.cache.audio.exists('b10_locked_mission')) {
-        audioMgr(this).playSound('b10_locked_mission', (0.8) * 100, PRI.LOW);
-      }
+      audioMgr(this).playSound('b10_locked_mission', (0.8) * 100, PRI.LOW);
+
       return;
     }
     this.mission = a;
@@ -2664,9 +2643,7 @@ export class GameScene extends Phaser.Scene {
   private diamondheadSplat(x: number, groundY: number, visualY: number, flipX: boolean): void {
     // burst pos/posZ = 子彈當下（1_362.ls）：depth 依地面 posY 非視覺 y
     this.playCharEffect('diamondheadProjectileBurst', x, groundY, groundY - visualY, flipX ? -1 : 1);
-    if (this.cache.audio.exists('diamondhead_splat')) {
-      audioMgr(this).playSound('diamondhead_splat', (0.3) * 100, PRI.LOW);
-    }
+    audioMgr(this).playSound('diamondhead_splat', (0.3) * 100, PRI.LOW);
   }
 
   /**
@@ -2714,7 +2691,8 @@ export class GameScene extends Phaser.Scene {
     showAt(start);
     keys.forEach((_key, i) => {
       if (i <= start) return;
-      this.fxAfter(i - start, () => showAt(i));
+      // follow 特效 showAt 排 late：同幀 owner 抖動先行（第135輪）
+      this.fxAfter(i - start, () => showAt(i), !!follow);
     });
     this.fxAfter(keys.length - start, () => img.destroy());
   }
@@ -2767,7 +2745,7 @@ export class GameScene extends Phaser.Scene {
       this.fxAfter(frames.length + 1, () => this.finishBreak(b)); // 幀序 +1，finish 同步 +1
       return;
     }
-    if (def.sound && this.cache.audio.exists(def.sound)) {
+    if (def.sound) {
       audioMgr(this).playSound(def.sound, (0.8) * 100, PRI.LOW);
     }
     // break() 爆炸特效 posZ40（各子類 1_244~1_332.ls）；pos = basePos
@@ -2835,9 +2813,8 @@ export class GameScene extends Phaser.Scene {
    */
   private explodeBarrelAt(x: number, y: number, self?: Breakable): void {
     this.playExplosion('barrel', x, y, 20); // posZ=20（1_253.ls）
-    if (this.cache.audio.exists('b10_explosion3')) {
-      audioMgr(this).playSound('b10_explosion3', (0.8) * 100, PRI.LOW);
-    }
+    audioMgr(this).playSound('b10_explosion3', (0.8) * 100, PRI.LOW);
+
     [...this.enemies.getChildren()].forEach((obj) => {
       const e = obj as Enemy;
       if (!e.active || e.aiDead) return;
@@ -3072,7 +3049,7 @@ export class GameScene extends Phaser.Scene {
       this.fxAfter(age - 1 - overdue, () => { // age N 距 age1 為 N-1 幀
         if (seq !== this.stateSeq) return; // 已換關/結算：勿在新場景爆
         this.playExplosion('bigRobot', x + ox * dir, y, posZ, dir < 0);
-        if (sfx && this.cache.audio.exists('b10_explosion3')) {
+        if (sfx) {
           audioMgr(this).playSound('b10_explosion3', (0.4) * 100, PRI.LOW);
         }
       });
@@ -3236,9 +3213,7 @@ export class GameScene extends Phaser.Scene {
    * setState CHANGE_LEVEL）；僅載入/WIN 畫面期間 Game 已銷毀、不檢查組合鍵。
    */
   private winTick(): void {
-    if (this.cache.audio.exists('b10_countertick')) {
-      audioMgr(this).playSound('b10_countertick', (0.9) * 100, PRI.LOW);
-    }
+    audioMgr(this).playSound('b10_countertick', (0.9) * 100, PRI.LOW);
   }
 
   private checkCombos(e: KeyboardEvent): void {
@@ -3293,7 +3268,7 @@ export class GameScene extends Phaser.Scene {
           const staleBlocked = combo === 'SHOWDOWN' || combo === 'ALLTEN'
             || /^MAP\d\d$/.test(combo);
           if (staleBlocked && isStaleLineage()) continue;
-          if (combo !== 'WINNER' && this.cache.audio.exists('b10_countertick')) {
+          if (combo !== 'WINNER') {
             audioMgr(this).playSound('b10_countertick', (0.9) * 100, PRI.LOW);
           }
           fn();
@@ -3388,9 +3363,7 @@ export class GameScene extends Phaser.Scene {
           }
           s.setDepth(this.player.y).setFlipX(dir < 0);
           this.launchProjectile(s, this.player.y, dir * 35 * 30, this.gameFrame - overdue); // vel 35/幀、posZ60
-          if (this.cache.audio.exists('diamondhead_shoot')) {
-            audioMgr(this).playSound('diamondhead_shoot', (0.8) * 100, PRI.LOW);
-          }
+          audioMgr(this).playSound('diamondhead_shoot', (0.8) * 100, PRI.LOW);
         },
       });
       // 連發間隔=攻擊幀數+1（1_89/1_158.ls：controller 先於 player update，
@@ -3424,7 +3397,7 @@ export class GameScene extends Phaser.Scene {
       this.moveByChar(this.player, dx * dir, 0, this.playerPassMask());
     });
     const sfx = (age: number, name: string, vol: number) => at(age, () => {
-      if (this.cache.audio.exists(name)) audioMgr(this).playSound(name, (vol / 100) * 100, PRI.LOW);
+      audioMgr(this).playSound(name, (vol / 100) * 100, PRI.LOW);
     });
     // effect = [特效 key, 生成 age, 偏移 x*Dir, 偏移 y, posZ]（各 attack 腳本）；
     // 無特效的角色（wildmutt/greymatter）原版不生成特效，不畫占位。
@@ -3433,7 +3406,7 @@ export class GameScene extends Phaser.Scene {
       at(age, () => {
         const hit = this.alienMeleeCheck(dir, range, dmg, linear);
         const name = hit ? hitSfx : missSfx;
-        if (name && this.cache.audio.exists(name)) audioMgr(this).playSound(name, (0.8) * 100, PRI.LOW);
+        if (name) audioMgr(this).playSound(name, (0.8) * 100, PRI.LOW);
         if (!effect && !linear && (form.id === 'fourarms' || form.id === 'xlr8')) {
           this.meleeSwipe(dir, range);
         }
@@ -3608,7 +3581,7 @@ export class GameScene extends Phaser.Scene {
           }
         });
         const sfx = hit ? 'b10_punch1' : 'miss_med';
-        if (this.cache.audio.exists(sfx)) audioMgr(this).playSound(sfx, (0.8) * 100, PRI.LOW);
+        audioMgr(this).playSound(sfx, (0.8) * 100, PRI.LOW);
         profile.hooks?.onAttack?.(hit);
       },
     });
@@ -3760,7 +3733,7 @@ export class GameScene extends Phaser.Scene {
       const sfx = isMinion ? 'bot_electriczap'
         : kind === 'bugbot' || kind === 'nosebot' ? 'b10_explosion1' : 'b10_explosion4';
       this.fxAfter((isMinion ? 10 : 13) - 1 - overdue, () => { // age N 距 age1 為 N-1 幀
-        if (e.active && this.cache.audio.exists(sfx)) { // 換關後不補播（同爆炸特效守衛）
+        if (e.active) { // 換關後不補播（同爆炸特效守衛）
           audioMgr(this).playSound(sfx, (isMinion ? 0.5 : 0.8) * 100, PRI.LOW);
         }
         // age13 爆炸特效：bugbot/nosebot SmallRobotExplosion posZ20
@@ -4358,7 +4331,7 @@ export class GameScene extends Phaser.Scene {
       if (shot.burstKey) {
         this.playCharEffect(shot.burstKey, shot.x, groundY, groundY - shot.y, shot.flipX ? -1 : 1);
       }
-      if (shot.payoff && this.cache.audio.exists(shot.payoff[0])) {
+      if (shot.payoff) {
         audioMgr(this).playSound(shot.payoff[0], shot.payoff[1], PRI.LOW);
       }
       shot.setData('projAlive', false);
@@ -4437,15 +4410,11 @@ export class GameScene extends Phaser.Scene {
           if (o.isOrb) {
             this.player.hp += Math.max(0, Math.min(10, this.player.maxHp - this.player.hp));
             this.score += 50; // class_PickupItem_Energy：awardPoints(50)+awardHealth(10)
-            if (this.cache.audio.exists('b10_health_pickup')) {
-              audioMgr(this).playSound('b10_health_pickup', (0.8) * 100, PRI.LOW);
-            }
+            audioMgr(this).playSound('b10_health_pickup', (0.8) * 100, PRI.LOW);
           } else {
             this.badgesGot++;
             this.score += 5000; // class_PickupItem_SumoCard：awardPoints(5000)
-            if (this.cache.audio.exists('b10_item_pickup')) {
-              audioMgr(this).playSound('b10_item_pickup', (0.8) * 100, PRI.LOW);
-            }
+            audioMgr(this).playSound('b10_item_pickup', (0.8) * 100, PRI.LOW);
           }
         }
       } else if (o.kind === 'marker' && o.heroId) {
@@ -4537,9 +4506,8 @@ export class GameScene extends Phaser.Scene {
       // triggerPayoff（1_370.ls）：pink_burst_1~5 + b10_taking_damage vol30
       this.playEffectFrames(
         [1, 2, 3, 4, 5].map((i) => `pink_burst_${i}`), shot.x, shot.y, shot.flipX, 1, groundY);
-      if (this.cache.audio.exists('b10_taking_damage')) {
-        audioMgr(this).playSound('b10_taking_damage', 30, PRI.LOW);
-      }
+      audioMgr(this).playSound('b10_taking_damage', 30, PRI.LOW);
+
       shot.setData('projAlive', false); // kill()，當幀仍留在清單
       this.hurtPlayer(shot.dmg ?? 10, shot.x);
     }
@@ -5643,7 +5611,7 @@ export class GameScene extends Phaser.Scene {
             // burst 於後座 moveBy(-5*Dir) 之前生成（1_129/1_231/1_236.ls）：
             // 以後座後座標計須 +5*dir 補回，實際落點 pos+56/70*Dir
             e.x + dir * (spec.offset - 4) + 5 * dir, e.y - spec.z, dir < 0, 0.6, e.y);
-          if (this.cache.audio.exists(spec.sfx)) audioMgr(this).playSound(spec.sfx, (spec.vol) * 100, PRI.LOW);
+          audioMgr(this).playSound(spec.sfx, (spec.vol) * 100, PRI.LOW);
         });
         this.fxAfter(fireAge - 1, () => { // 子彈 age=fireAge
           if (!e.active || e.aiDead || e.getData('attackToken') !== atkToken) return;
@@ -5686,9 +5654,9 @@ export class GameScene extends Phaser.Scene {
     const hit = this.meleeAttackCheck(e.x, e.y, dir, e.charRange, e.charPower);
     if (kind === 'minion1') {
       const sfx = hit ? 'b10_punch4' : 'miss_med';
-      if (this.cache.audio.exists(sfx)) audioMgr(this).playSound(sfx, (0.8) * 100, PRI.LOW);
+      audioMgr(this).playSound(sfx, (0.8) * 100, PRI.LOW);
     } else {
-      if (this.cache.audio.exists('zap_01')) audioMgr(this).playSound('zap_01', (0.6) * 100, PRI.LOW);
+      audioMgr(this).playSound('zap_01', (0.6) * 100, PRI.LOW);
       const amp = kind === 'largebugbot' ? 5 : 2;
       for (let age = 1; age <= 8; age++) {
         this.fxAfter(age - 1, () => {
@@ -5939,7 +5907,7 @@ export class GameScene extends Phaser.Scene {
       e.setFlipX(dir < 0);
       this.bossSetState(e, 'laserStart');
       this.bossResetDelays(e);
-      if (this.cache.audio.exists('b10_laser2')) audioMgr(this).playSound('b10_laser2', (0.5) * 100, PRI.LOW);
+      audioMgr(this).playSound('b10_laser2', (0.5) * 100, PRI.LOW);
     } else {
       e.bossChoice = Phaser.Math.Between(1, 2) === 1 ? 'melee' : 'laser'; // random(2)
       this.bossStartApproach(e);
@@ -6077,7 +6045,7 @@ export class GameScene extends Phaser.Scene {
               || lineOfSight(this.levelData, e.x, e.y, this.aiTargetX, this.aiTargetY));
           const landed = hit && this.hurtPlayer(e.charPower, e.x);
           const sfx = landed ? 'b10_punch2' : 'miss_low';
-          if (this.cache.audio.exists(sfx)) audioMgr(this).playSound(sfx, (0.8) * 100, PRI.LOW);
+          audioMgr(this).playSound(sfx, (0.8) * 100, PRI.LOW);
         }
         if (age >= 19) this.bossEnterWaitReady(e, 2); // age19 done +2 幀 idle
         break;
@@ -6111,7 +6079,7 @@ export class GameScene extends Phaser.Scene {
         const d = e.flipX ? -1 : 1;
         if (segAge === 1 || segAge === 3) {
           this.moveByChar(e, -10 * d, 0, 0);
-          if (segAge === 1 && this.cache.audio.exists('b10_laser1')) {
+          if (segAge === 1) {
             audioMgr(this).playSound('b10_laser1', (1) * 100, PRI.LOW);
           }
           const [ox, oy, splashAge] = LASER_POINTS[seg * 2 + (segAge === 3 ? 1 : 0)];
@@ -6196,8 +6164,7 @@ export class GameScene extends Phaser.Scene {
           e.setData('whirlBornAge', age);
         }
         // age>=6 補播：音檔遲到不整段 spin 無 loop（旗標於進 spinStart 重置）
-        if (age >= 6 && !e.getData('bossSpinSoundStarted')
-          && this.cache.audio.exists('boss_spin')) {
+        if (age >= 6 && !e.getData('bossSpinSoundStarted')) {
           // 先播後設旗標：8 聲道全滿 playSound 回 0 時下一幀重試，
           // 不整段 spin 無 loop 音（同第112輪 intro 補播）
           if (audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true)) {
@@ -6227,7 +6194,7 @@ export class GameScene extends Phaser.Scene {
           e.setData('whirl', w);
           e.setData('whirlFlip', e.flipX); // 下方每幀反轉後首幀 !flipX
         }
-        if (!e.getData('bossSpinSoundStarted') && this.cache.audio.exists('boss_spin')) {
+        if (!e.getData('bossSpinSoundStarted')) {
           if (audioMgr(this).playSound('boss_spin', (0.6) * 100, PRI.LOW, true)) {
             e.setData('bossSpinSoundStarted', true); // 先播後設旗標，聲道全滿下一幀重試
           }
@@ -7564,9 +7531,8 @@ export class GameScene extends Phaser.Scene {
       if (next !== this.popupAccept && !this.popupClosing) {
         this.popupAccept = next;
         this.popupBracket?.setX(this.ui(next ? 377 : 225, 267)[0]);
-        if (this.cache.audio.exists('b10_menurollover')) {
-          audioMgr(this).playSound('b10_menurollover', (0.3) * 100, PRI.LOW); // vol 30
-        }
+        audioMgr(this).playSound('b10_menurollover', (0.3) * 100, PRI.LOW); // vol 30
+
       }
       return;
     }
@@ -7760,9 +7726,8 @@ export class GameScene extends Phaser.Scene {
     const a = this.popupAlien;
     if (!a || this.popupClosing || !this.popupInfoReady) return;
     this.popupClosing = true;
-    if (this.cache.audio.exists('b10_menubuttondown')) {
-      audioMgr(this).playSound('b10_menubuttondown', (0.4) * 100, PRI.LOW);
-    }
+    audioMgr(this).playSound('b10_menubuttondown', (0.4) * 100, PRI.LOW);
+
     // STATE_CLOSE init：screenOverlay.setMember(mission_popup_anim_out) 重播 10f
     // （screen_3 閃爍 5f -> screen_2 -> screen_1，第 3、10 幀空幀）
     const screen = this.popupObjs.find(

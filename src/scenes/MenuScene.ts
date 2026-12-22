@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { clearSave, resetSession } from '../systems/SaveManager';
 import { audioMgr, PRI } from '../systems/AudioManager';
+import { ensureAudioFile } from '../systems/ensureAudio';
 import { FLASH_INTRO_ANIM, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, queuedLoaderFile } from './BootScene';
 import { forgetAllGameTextureInFlight, forgetGameTextureInFlight } from './GameScene';
@@ -44,19 +45,19 @@ export class MenuScene extends Phaser.Scene {
   private introFlashLoadAt = 0; private introFlashFailedAt = 0; // intro_anim lazy 重載開始/失敗時刻（跨 create 保留，失敗冷卻同 introMusic）
   private introFallback: Phaser.GameObjects.Image | null = null; // 目前 INTRO 靜圖 fallback（離頁再回時 onLate 用最新者）
   private introLateCleanup: (() => void) | null = null; // intro addtexture once 上一 attempt 清理（離場失敗無通知防孤兒累積）
-  private introMusicErrCleanup: (() => void) | null = null; // stall 重試 orphan loaderror 清理（同 GameScene loadErrCleanup）
   private introFlashErrCleanup: (() => void) | null = null;
   private introFlashShownGen = -1; // 本世代 INTRO 動畫已顯示（onLate/recheck 互斥，防雙播疊加）
   private introMusicWanted = false; // music_intro 缺檔待補播（Boot stall 丟棄/遲到）
   // 事件型按鍵失焦 repeat 恢復（第134輪，同 GameScene freshPress）
   private physicallyDown = new Set<string>();
+  private repeatRecoveryArmed = false; // 同 GameScene（第135輪）：create 清空不武裝、失焦/hidden 才武裝
   private freshPress(e: KeyboardEvent): boolean {
-    if (e.isComposing) return false;
     const was = this.physicallyDown.has(e.code);
-    this.physicallyDown.add(e.code);
-    return !e.repeat || !was;
+    this.physicallyDown.add(e.code); // IME 組字中亦登記，結束後 repeat 不誤判
+    return !e.isComposing
+      && (!e.repeat || (!was && this.repeatRecoveryArmed));
   }
-  private introMusicLoadAt = 0; private introMusicFailedAt = 0;
+  private pendingCountertickExpire = 0; // NEWGAME 清存檔回饋音缺檔 pending 補播（第135輪，mainFrame 域）
   // gui 靜圖遲到補建登記（Boot stall drain 背景 re-queue、停留本頁期間
   // 抵達）：gen 世代守衛、depth 捕捉保 z-order（物件原全 depth0 靠插入序，
   // 遲到補建會蓋最上），build 前移除防重入
@@ -111,18 +112,28 @@ export class MenuScene extends Phaser.Scene {
           }
         } else this.ensureIntroMusic(); // 失敗冷卻/stall 逾時後自動重試
       }
+      // NEWGAME countertick 缺檔 pending 補播（第135輪）：清存檔唯一
+      // 回饋，45 主幀內抵達才補、離開 title 或過期清除防孤兒補播
+      if (this.pendingCountertickExpire) {
+        if (this.page !== 'title' || this.mainFrame > this.pendingCountertickExpire) {
+          this.pendingCountertickExpire = 0;
+        } else if (this.cache.audio.exists('b10_countertick')) {
+          this.pendingCountertickExpire = 0;
+          this.sfx('b10_countertick', 0.9);
+        }
+      }
     }
   }
 
   create(): void {
     this.mainFrame = 0; this.frameQueue = []; this.mainTickers.clear(); this.audioClock = 0; this.pageGen = 0; this.introFlashShownGen = -1; this.introMusicWanted = false; this.physicallyDown.clear();
+    this.repeatRecoveryArmed = false; this.pendingCountertickExpire = 0;
     // 離場 LoaderPlugin shutdown 清 listener，舊 attempt 回呼永不觸發、
     // LoadAt 不清會擋重試最長 25 秒；清值+cleanup（failedAt 冷卻保留
     // 防反覆進出連打；舊回呼以時間戳 token 守衛不 clobber 新 attempt）
-    this.introMusicErrCleanup?.(); this.introMusicErrCleanup = null;
     this.introFlashErrCleanup?.(); this.introFlashErrCleanup = null;
     this.introLateCleanup?.(); this.introLateCleanup = null;
-    this.introMusicLoadAt = 0; this.introFlashLoadAt = 0; this.introFallback = null;
+    this.introFlashLoadAt = 0; this.introFallback = null;
     this.newGameIndex = 0; // NEWGAME combo 每進標題重建（1_75/1_99.ls）
     // 測試捷徑：?skip=1 直接進遊戲（不影響正常流程）
     if (new URLSearchParams(location.search).get('skip') === '1') {
@@ -152,10 +163,17 @@ export class MenuScene extends Phaser.Scene {
     });
     this.input.keyboard!.on('keyup', (e: KeyboardEvent) =>
       this.physicallyDown.delete(e.code));
-    const onBlur = () => this.physicallyDown.clear();
+    const onBlur = () => {
+      this.physicallyDown.clear();
+      this.repeatRecoveryArmed = true; // 失焦/hidden 後 repeat 恢復武裝（第135輪）
+      this.input.keyboard?.resetKeys(); // HIDDEN 路徑補 resetKeys 防卡鍵（同 GameScene）
+    };
     this.game.events.on(Phaser.Core.Events.BLUR, onBlur);
-    this.events.once('shutdown', () =>
-      this.game.events.off(Phaser.Core.Events.BLUR, onBlur));
+    this.game.events.on(Phaser.Core.Events.HIDDEN, onBlur); // 切分頁不送 blur（第135輪）
+    this.events.once('shutdown', () => {
+      this.game.events.off(Phaser.Core.Events.BLUR, onBlur);
+      this.game.events.off(Phaser.Core.Events.HIDDEN, onBlur);
+    });
     drainBootPending(this); // Boot stall 丟棄素材背景 re-queue（正常恆空）
     // 750 主幀週期 recheck 直到清空（比照 Game）：第108輪 inflight/
     // queue 給 25 秒寬限後，Menu 只 drain 一次會跳過寬限中檔案、原
@@ -321,41 +339,7 @@ export class MenuScene extends Phaser.Scene {
 
   /** music_intro 背景重載（in-flight/失敗冷卻各 25 秒，同 GameScene ensureBgmTrack） */
   private ensureIntroMusic(): void {
-    if (this.cache.audio.exists('music_intro')) return;
-    const now = performance.now();
-    if (this.introMusicLoadAt && now - this.introMusicLoadAt <= 25000) return;
-    if (this.introMusicFailedAt && now - this.introMusicFailedAt <= 25000) return;
-    this.introMusicLoadAt = now;
-    const myLoadAt = now;
-    const onComplete = (): void => {
-      if (this.introMusicLoadAt !== myLoadAt) return; // 舊 attempt 不清新值
-      this.load.off('loaderror', onErr);
-      this.introMusicErrCleanup = null;
-      this.introMusicLoadAt = 0;
-    };
-    let myFile: Phaser.Loader.File | undefined;
-    const onErr = (file: Phaser.Loader.File): void => {
-      if (file.key !== 'music_intro') return;
-      if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
-      if (this.introMusicLoadAt !== myLoadAt) return;
-      this.load.off('loaderror', onErr);
-      this.introMusicErrCleanup = null;
-      // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
-      this.load.off('filecomplete-audio-music_intro', onComplete);
-      this.introMusicLoadAt = 0; this.introMusicFailedAt = performance.now();
-      console.warn('[MenuScene] music_intro 載入失敗，已略過並使用 fallback');
-    };
-    this.introMusicErrCleanup?.(); // off 上一 attempt 殘留 onErr/filecomplete
-    this.introMusicErrCleanup = () => {
-      this.load.off('loaderror', onErr);
-      this.load.off('filecomplete-audio-music_intro', onComplete);
-    };
-    this.load.on('loaderror', onErr);
-    this.load.once('filecomplete-audio-music_intro', onComplete);
-    evictLoaderFile(this.load, 'audio', 'music_intro'); // stall 舊檔不擋重試
-    this.load.audio('music_intro', 'assets/audio/music_intro.wav');
-    myFile = queuedLoaderFile(this.load, 'audio', 'music_intro');
-    this.load.start();
+    ensureAudioFile(this, 'music_intro'); // 中央共用（第135輪，原複本刪除）
   }
 
 
@@ -787,7 +771,14 @@ export class MenuScene extends Phaser.Scene {
         this.newGameIndex = 0;
         clearSave();
         resetSession(); // session 權威值同步清零，不重讀 pref（1_111.ls）
-        this.sfx('b10_countertick', 0.9);
+        // 缺檔登記 pending 補播（第135輪）：ensure-only 只保證下次，
+        // 當次無聲用戶無從確認清存檔、可能重打密技
+        if (this.cache.audio.exists('b10_countertick')) {
+          this.sfx('b10_countertick', 0.9);
+        } else {
+          ensureAudioFile(this, 'b10_countertick');
+          this.pendingCountertickExpire = this.mainFrame + 45;
+        }
       }
     } else {
       this.newGameIndex = 0; // class_KeyCombo：錯鍵 index 歸 1（不重查該鍵）

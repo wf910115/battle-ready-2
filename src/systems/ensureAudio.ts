@@ -1,0 +1,73 @@
+import Phaser from 'phaser';
+import { evictLoaderFile, queuedLoaderFile } from '../scenes/BootScene';
+
+/**
+ * 中央音檔背景重載（第135輪，原 GameScene.ensureBgmTrack 與
+ * MenuScene.ensureIntroMusic 兩份複本抽共用）：Boot stall 丟棄/遲到
+ * 的音檔缺席時 queue 重載，in-flight/失敗冷卻各 25 秒跨場景共用
+ * （shutdown 不 abort XHR，舊請求照常下載；冷卻防 404 以 30fps 狂
+ * 重試）。短音缺檔由 AudioManager.playSound ensure-only 觸發（不
+ * pending 補播防錯拍）；長音/BGM/橫幅的 pending 補播機制在呼叫端。
+ * 白名單=Boot 音訊清單 44 + Menu 三音 + 延後 BGM 三曲：動態 key
+ * （def.sound/spec.sfx 等）傳入非音訊鍵時靜默略過，不對不存在的
+ * wav 發請求。失敗只警告不崩潰（安全 fallback）。
+ */
+const AUDIO_KEYS = new Set([
+  'music_bg1', 'music_bg2', 'music_bg3', 'music_intro', 'music_mainfloor',
+  'b10_transformation', 'b10_untransformation', 'b10_punch1', 'b10_punch2',
+  'b10_item_pickup', 'b10_health_pickup', 'b10_explosion1', 'b10_explosion2',
+  'b10_explosion3', 'b10_explosion4', 'b10_taking_damage',
+  'b10_omin_switch', 'b10_omin_hero_sel', 'b10_timertick', 'diamondhead_shoot',
+  'diamondhead_splat', 'b10_miss_window', 'b10_big_success', 'b10_game_win',
+  'b10_lose', 'b10_locked_mission', 'b10_laser1', 'b10_laser2', 'b10_laser3',
+  'boss_spin', 'miss_low', 'b10_countertick', 'b10_death',
+  'b10_messaging_popup', 'b10_messaging_popup_dis', 'zap_01', 'b10_punch4',
+  'miss_med', 'bot_electriczap', 'b10_throw_fireball', 'tt_explosion_1',
+  'stinkfly_shoot', 'stinkfly_splat', 'upgrade_shoot', 'upgrade_hit',
+  'wildmuttt_attack', 'b10_shark_attack', 'b10_menubuttondown',
+  'b10_menurollover', 'b10_negativeselection',
+]);
+const STALL_MS = 25000;
+const inFlight = new Map<string, number>();
+const failedAt = new Map<string, number>();
+// orphan loaderror/filecomplete 清理，鍵加場景前綴（舊場景殘留
+// closure 的 off() 無害）；新 attempt 註冊前 off 上一 attempt
+const cleanups = new Map<string, () => void>();
+
+export function ensureAudioFile(scene: Phaser.Scene, key: string): void {
+  if (!AUDIO_KEYS.has(key) || scene.cache.audio.exists(key)) return;
+  const t = inFlight.get(key);
+  if (t !== undefined && performance.now() - t <= STALL_MS) return;
+  const f = failedAt.get(key);
+  if (f !== undefined && performance.now() - f <= STALL_MS) return;
+  inFlight.set(key, performance.now());
+  const ck = `${scene.sys.settings.key}:${key}`;
+  const onComplete = (): void => {
+    scene.load.off('loaderror', onErr);
+    cleanups.delete(ck);
+    inFlight.delete(key);
+  };
+  let myFile: Phaser.Loader.File | undefined;
+  const onErr = (file: Phaser.Loader.File): void => {
+    if (file.key !== key) return;
+    if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
+    scene.load.off('loaderror', onErr);
+    cleanups.delete(ck);
+    // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
+    scene.load.off(`filecomplete-audio-${key}`, onComplete);
+    inFlight.delete(key);
+    failedAt.set(key, performance.now()); // 冷卻後 pending 分支自動重試
+    console.warn(`[ensureAudio] 音檔載入失敗，已略過並使用 fallback：${key}`);
+  };
+  cleanups.get(ck)?.(); // off 上一 attempt 殘留
+  cleanups.set(ck, () => {
+    scene.load.off('loaderror', onErr);
+    scene.load.off(`filecomplete-audio-${key}`, onComplete);
+  });
+  scene.load.on('loaderror', onErr);
+  scene.load.once(`filecomplete-audio-${key}`, onComplete);
+  evictLoaderFile(scene.load, 'audio', key); // stall 掛住舊檔不擋重試
+  scene.load.audio(key, `assets/audio/${key}.wav`);
+  myFile = queuedLoaderFile(scene.load, 'audio', key);
+  scene.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
+}

@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { ensureAudioFile } from './ensureAudio';
 
 /**
  * class_AudioManager（1_65.ls）照搬：
@@ -63,7 +64,12 @@ export class AudioManager {
   /** playSound（1_65.ls）；loop 為 Director member 本身的 loop 屬性（music_*） */
   playSound(key: string, vol = 100, pri: number = PRI.NONE, loop = false): number {
     if (!key || vol <= 0 || vol > 100) return 0;
-    if (!this.scene.cache.audio.exists(key)) return 0; // 缺檔 fallback
+    if (!this.scene.cache.audio.exists(key)) {
+      // 缺檔 ensure-only（第135輪）：背景重載供下次播放，短音不
+      // pending 補播防錯拍；長音/BGM 補播由呼叫端 pending 機制
+      ensureAudioFile(this.scene, key);
+      return 0;
+    }
     let chan = -1;
     for (let i = 0; i < AudioManager.CHANNEL_COUNT; i++) {
       const ch = this.channels[i];
