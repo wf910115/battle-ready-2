@@ -489,6 +489,11 @@ export class GameScene extends Phaser.Scene {
   // 遲到升級，音效原直接遺失；expireFrame=gameFrame+橫幅總幀，過期
   // 清除不孤兒補播。cache 存在但聲道全滿照原版丟棄、不登記重試
   private pendingBannerSfx: { key: string; vol: number; expireFrame: number } | null = null;
+  // 一次性長音效遲到待補播（第132輪）：game_win/death/lose/彈窗開關音
+  // 原 cache 缺席即整段遺失（橫幅/BGM 已有 pending、其餘沒有）；以
+  // mainFrame 計 expire（popup 期間 gameFrame 凍結、mainFrame 照跑），
+  // 過期清除不孤兒補播；聲道全滿照原版丟棄、不登記
+  private pendingSfx: { key: string; vol: number; pri: number; expireMain: number }[] = [];
   // 批次補步 lag（第121輪）：updateFxQueue 先把 fxFrame 推至批次末，
   // AI 才逐歩跑；步 step 啟動的 hit/attack fx 截止須 backdate
   // lag=steps-1-step，否則 animAge 已前進、busy/發射晚 lag 幀。
@@ -867,6 +872,7 @@ export class GameScene extends Phaser.Scene {
     this.countDigits = []; this.bossSegments = []; this.bossRef = null;
     this.msgTop = null; this.msgBottom = null; this.msgFlash = null; this.msgState = null; this.allFade = null;
     this.pendingBannerSfx = null; // gameFrame 歸零，殘留 pending 會在開局孤兒補播（第122輪）
+    this.pendingSfx = []; // 同上，mainFrame 歸零不孤兒補播（第132輪）
     this.mainTickers.clear();
     this.mission = null; this.badgesGot = 0; this.bossActive = false;
     this.inBossLevel = false; this.bossBarShown = false;
@@ -1015,8 +1021,13 @@ export class GameScene extends Phaser.Scene {
     this.keys = kb.addKeys('W,A,S,D,UP,DOWN,LEFT,RIGHT,SPACE,X') as Record<string, Phaser.Input.Keyboard.Key>;
     kb.on('keydown-X', (event: KeyboardEvent) => {
       if (event.isComposing) return; // IME 組字不驅動遊戲
+      // 失焦 onBlur 視同放開 X（xPhysicallyDown=false）後仍按住回前景：
+      // 瀏覽器只送 repeat keydown，原直接 return 致輪盤不重開、須放開
+      // 重按（方向鍵/Space 輪詢 isDown 會自動恢復、原版 KeyManager
+      // 失焦送 keyUp 後見按下即新 0->1）；repeat 且未登記按下視為新按下
+      const wasDown = this.xPhysicallyDown;
       this.xPhysicallyDown = true;
-      if (event.repeat) return;
+      if (event.repeat && wasDown) return;
       if (this.popupAlien) {
         // popup 期間 X 只登記延遲佇列，不動畫面/音效（1_158.ls:1659-1677）：
         // 外星人 transformPlayerToID=CHAR_BEN 待執行；小班 transformKey=1 待 Activate。
@@ -1769,13 +1780,30 @@ export class GameScene extends Phaser.Scene {
     return this.capAcc(v + delta) % (1000 / 30);
   }
 
-  private updateFxQueue(delta: number): void {
+  /**
+   * 子系統時鐘逐歩凍結餵入（第132輪）：批次中段旗標翻轉（彈窗關閉
+   * 回呼落在 drain 內、inputLock 到期）時，原以批次末旗標判定餵完整
+   * delta，凍結步也被子系統跑掉（玩家瞬移/fx 跳幀/ai/proj/score
+   * 過推進 1-3 步、與 gameFrame 脫鉤）；改扣本批凍結步數，餘數相位
+   * 對齊 frameClock，步數上限=未凍結步數。frozenSteps=0 行為不變。
+   * viewClock 不套用：原版 popup/CHANGE_LEVEL 鏡頭照滑（1_158.ls）
+   */
+  private feedClock(clock: number, delta: number, frozenSteps: number,
+    mainSteps: number): number {
+    if (frozenSteps <= 0) return this.capAcc(clock + delta);
+    const F = 1000 / 30;
+    let v = this.capAcc(clock + delta) - frozenSteps * F;
+    v += (this.frameClock - (((v % F) + F) % F) + F) % F; // 相位對齊
+    return Math.min(v, (mainSteps - frozenSteps) * F + this.frameClock);
+  }
+
+  private updateFxQueue(delta: number, frozenSteps: number, mainSteps: number): void {
     if (this.worldFrozen || this.popupAlien || this.screenWait
       || this.transform.wheelHeld) {
       this.fxClock = this.feedDiscard(this.fxClock, delta); // 恆餵丟步保相位
       return;
     }
-    this.fxClock = this.capAcc(this.fxClock + delta);
+    this.fxClock = this.feedClock(this.fxClock, delta, frozenSteps, mainSteps);
     while (this.fxClock >= 1000 / 30) {
       this.fxClock -= 1000 / 30;
       this.fxFrame++;
@@ -2329,6 +2357,16 @@ export class GameScene extends Phaser.Scene {
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
   }
 
+  /** 一次性長音效播放（第132輪）：cache 缺席登記 pendingSfx 並背景
+   * 重載，update 主步遲到補播（expireSteps 內）；已在 cache 直接播，
+   * 聲道全滿照原版丟棄不登記 */
+  private playOneShotSfx(key: string, vol: number, pri: number, expireSteps = 90): void {
+    if (this.cache.audio.exists(key)) { audioMgr(this).playSound(key, vol, pri); return; }
+    this.ensureBgmTrack(key);
+    this.pendingSfx = this.pendingSfx.filter((e) => e.key !== key);
+    this.pendingSfx.push({ key, vol, pri, expireMain: this.mainFrame + expireSteps });
+  }
+
   /** music_intro 起播（載入/WIN 畫面）：缺檔記 pending 並背景重載，
    * update 遲到補播（原 fire-and-forget，Boot stall 丟棄即整場靜音） */
   private playIntroMusic(): void {
@@ -2850,9 +2888,7 @@ export class GameScene extends Phaser.Scene {
     // 20f awesome / 80f missioncomplete|masteredhero / 150f progresssaved /
     // 210f stopMusic + fadeAllToBlack(20) / 240f 直接重載大廳（不經載入畫面）
     this.stopMusic();
-    if (this.cache.audio.exists('b10_game_win')) {
-      audioMgr(this).playSound('b10_game_win', 60, PRI.UNINTERRUPTIBLE); // 1_158.ls
-    }
+    this.playOneShotSfx('b10_game_win', 60, PRI.UNINTERRUPTIBLE); // 1_158.ls
     this.lockInput(240 + 175 + 60);
     const at = (frames: number, fn: () => void) => this.afterFrames(frames, fn);
     at(20, () => this.showHudMessage('awesome', 45));
@@ -3083,9 +3119,7 @@ export class GameScene extends Phaser.Scene {
     // GAMESTATE_WIN_GAME（1_158.ls）：init stopMusic + b10_game_win vol80、
     // 20f bossdefeated、180f fadeAllToBlack(20)、220f 離場；不 hideBossHealth
     this.stopMusic();
-    if (this.cache.audio.exists('b10_game_win')) {
-      audioMgr(this).playSound('b10_game_win', 80, PRI.HIGH); // 1_158.ls
-    }
+    this.playOneShotSfx('b10_game_win', 80, PRI.HIGH); // 1_158.ls
     this.lockInput(220 + 35 + 60);
     this.afterFrames(20, () => this.showHudMessage('bossdefeat', 45)); // filmLoop 45f（1_320.ls）
     this.afterFrames(180, () => this.fadeAllToBlack(20)); // 1_158.ls
@@ -3784,17 +3818,13 @@ export class GameScene extends Phaser.Scene {
         this.afterFrames(12, () => { this.transform.shadowFormId = 'ben'; }, startFrame);
       }
       // 死亡動作 reset：b10_death vol80（各 char dead action，如 1_48/1_122.ls）
-      if (this.cache.audio.exists('b10_death')) {
-        audioMgr(this).playSound('b10_death', (0.8) * 100, PRI.LOW);
-      }
+      this.playOneShotSfx('b10_death', (0.8) * 100, PRI.LOW);
       // dead age45 才 playerDead() -> GAMESTATE_PLAYER_DEAD init：stopMusic +
       // b10_lose vol80（1_48/1_122.ls:40-46、1_158.ls:506-512），其後 30f
       // tryagain/missionfailed + miss_window（1_158.ls:528-535）
       this.afterFrames(45, () => {
         this.stopMusic();
-        if (this.cache.audio.exists('b10_lose')) {
-          audioMgr(this).playSound('b10_lose', (0.8) * 100, PRI.LOW);
-        }
+        this.playOneShotSfx('b10_lose', (0.8) * 100, PRI.LOW);
       }, startFrame);
       const inMission = !!this.mission || this.bossActive;
       const deathForm = this.player.form;
@@ -4947,6 +4977,12 @@ export class GameScene extends Phaser.Scene {
     // 1_158.ls:302-311,425-441）；worldFrozen 混同後兩者須以 changeLevelPhase 分
     let gameSteps = 0;
     let mainSteps = 0; // main 域步數（綠光 filmLoop 整數步，TransformSystem）
+    // 子系統逐歩凍結計數（第132輪，feedClock 用）：world=fx/ai/proj
+    // 共用凍結集（wheel/popup/worldFrozen/screenWait）、move 另含
+    // inputLock、score 為 HUD 域（CHANGE_LEVEL 照跑）
+    let worldFrozenSteps = 0;
+    let moveFrozenSteps = 0;
+    let scoreFrozenSteps = 0;
     // player action 步數：與 updateState 呼叫條件同凍結（popup/CHANGE_LEVEL/
     // 載入畫面不推進；CHANGE_LEVEL 期間 gameFrame 照跑但 player 不計）
     let playerSteps = 0;
@@ -4958,6 +4994,12 @@ export class GameScene extends Phaser.Scene {
         || (this.worldFrozen && !this.changeLevelPhase);
       if (!frameFrozen) { this.gameFrame++; gameSteps++; }
       if (!this.popupAlien && !this.worldFrozen && !this.screenWait) playerSteps++;
+      if (this.transform.wheelHeld || this.popupAlien || this.worldFrozen
+        || this.screenWait) worldFrozenSteps++;
+      if (this.popupAlien || this.worldFrozen || this.screenWait
+        || this.inputLocked()) moveFrozenSteps++;
+      if (this.popupAlien || this.screenWait
+        || (this.worldFrozen && !this.changeLevelPhase)) scoreFrozenSteps++;
       this.mainFrame++; mainSteps++;
       // main 域視覺 ticker 先於事件排空（固定序：delayFrames 註冊的
       // ticker 下一 main 幀才首步，不與同 tick 事件搶序）
@@ -4972,6 +5014,15 @@ export class GameScene extends Phaser.Scene {
             this.pendingBannerSfx.vol, PRI.LOW);
           this.pendingBannerSfx = null;
         }
+      }
+      // 一次性長音效遲到補播（第132輪）：cache 到達且未過期才補
+      if (this.pendingSfx.length) {
+        this.pendingSfx = this.pendingSfx.filter((e) => {
+          if (this.mainFrame > e.expireMain) return false;
+          if (!this.cache.audio.exists(e.key)) return true;
+          audioMgr(this).playSound(e.key, e.vol, e.pri);
+          return false;
+        });
       }
       // BGM 音檔遲到補播：pending 且 cache 已有該曲才播（toggle 關閉已清 pending，不違反關音樂）
       if (this.bgmPending && this.bgmKey) {
@@ -5008,7 +5059,7 @@ export class GameScene extends Phaser.Scene {
       // epsilon 會多擋一幀（連發間隔變 durF+2）；合法最小正值為 F=33.3ms
       if (this.skillCd < 1) this.skillCd = 0;
     }
-    this.updateFxQueue(delta); // effects/objects/action age 排程凍結守衛（fx 切幀同條件）
+    this.updateFxQueue(delta, worldFrozenSteps, mainSteps); // effects/objects/action age 排程凍結守衛（fx 切幀同條件）
     // transform 拆兩域：玩家域（抖動/變身序列）在移動後、updateState 前；
     // HUD 域（錶盤/綠光/能量）在 collisions 後（見下方），照原版順序
 
@@ -5024,7 +5075,7 @@ export class GameScene extends Phaser.Scene {
     if (!this.transform.busy && !this.player.busy && !this.popupAlien && !this.inputLocked()) {
       // 原版每幀（30fps）算 delta 後 moveBy 即時夾牆（1_89/1_70.ls）；
       // 輸入取樣粒度回到原版，不隨 render 刷新率變
-      this.playerClock = this.capAcc(this.playerClock + delta);
+      this.playerClock = this.feedClock(this.playerClock, delta, moveFrozenSteps, mainSteps);
       let stepped = false;
       while (this.playerClock >= 1000 / 30) {
         this.playerClock -= 1000 / 30;
@@ -5086,7 +5137,7 @@ export class GameScene extends Phaser.Scene {
         (obj as Enemy).setVelocity(0, 0);
       });
       if (!animFrozen) {
-        this.aiClock = this.capAcc(this.aiClock + delta);
+        this.aiClock = this.feedClock(this.aiClock, delta, worldFrozenSteps, mainSteps);
         let animSteps = 0;
         while (this.aiClock >= 1000 / 30) { this.aiClock -= 1000 / 30; animSteps++; }
         for (let step = 0; step < animSteps; step++) {
@@ -5107,7 +5158,7 @@ export class GameScene extends Phaser.Scene {
     } else {
       // 牆面碰撞已在各 moveBy 當下夾（1_70/1_92.ls），無事後夾牆
       // AI 以 30fps 幀推進（與原版 tempo 一致，累積器避免 60fps 下加倍）
-      this.aiClock = this.capAcc(this.aiClock + delta);
+      this.aiClock = this.feedClock(this.aiClock, delta, worldFrozenSteps, mainSteps);
       let aiSteps = 0;
       while (this.aiClock >= 1000 / 30) { this.aiClock -= 1000 / 30; aiSteps++; }
       // aiFrozen 逐歩化（第131輪，同第130輪 collideRun）：inputLock
@@ -5160,7 +5211,7 @@ export class GameScene extends Phaser.Scene {
     if (this.transform.wheelHeld || this.popupAlien || this.screenWait || this.worldFrozen) {
       this.projClock = this.feedDiscard(this.projClock, delta); // 恆餵丟步保相位
     } else {
-      this.projClock = this.capAcc(this.projClock + delta);
+      this.projClock = this.feedClock(this.projClock, delta, worldFrozenSteps, mainSteps);
       // 先算本批步數供 stepLag（第125輪）：碰撞步同步排程（pickupBlink/
       // burst/damageBreakable/pendingDue）截止 backdate 至邏輯幀；
       // 逐歩扣 clock，popup break 餘數保留語意不變
@@ -5272,7 +5323,7 @@ export class GameScene extends Phaser.Scene {
       this.scoreTarget = this.score;
       this.scoreTicks = 10;
     }
-    if (!this.popupAlien && !this.screenWait && (!this.worldFrozen || this.changeLevelPhase)) this.scoreClock = this.capAcc(this.scoreClock + delta); // HUD 域：popup/載入停、CHANGE_LEVEL 照跑（1_146/1_158.ls）
+    if (!this.popupAlien && !this.screenWait && (!this.worldFrozen || this.changeLevelPhase)) this.scoreClock = this.feedClock(this.scoreClock, delta, scoreFrozenSteps, mainSteps); // HUD 域：popup/載入停、CHANGE_LEVEL 照跑（1_146/1_158.ls）
     else this.scoreClock = this.feedDiscard(this.scoreClock, delta); // 恆餵丟步保相位（不遞減 scoreTicks）
     while (this.scoreClock >= 1000 / 30) {
       this.scoreClock -= 1000 / 30;
@@ -7522,9 +7573,7 @@ export class GameScene extends Phaser.Scene {
     this.popupFlashFallback = null; this.popupFlashShown = false;
     flashPopupFailedAt.delete(a.id); // 開窗即重試，不等冷卻屆滿
     if (FLASH_POPUP[a.id]) this.ensurePopupFlash(a.id);
-    if (this.cache.audio.exists('b10_messaging_popup')) {
-      audioMgr(this).playSound('b10_messaging_popup', 80, PRI.UNINTERRUPTIBLE); // 1_158.ls
-    }
+    this.playOneShotSfx('b10_messaging_popup', 80, PRI.UNINTERRUPTIBLE, 45); // 1_158.ls
     this.popupAccept = true;
     this.popupClosing = false;
     this.popupInfoReady = false;
@@ -7701,9 +7750,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private closeMissionPopup(silent = false): void {
-    if (!silent && this.cache.audio.exists('b10_messaging_popup_dis')) {
-      audioMgr(this).playSound('b10_messaging_popup_dis', 80, PRI.UNINTERRUPTIBLE); // 1_158.ls
-    }
+    if (!silent) this.playOneShotSfx('b10_messaging_popup_dis', 80, PRI.UNINTERRUPTIBLE, 45); // 1_158.ls
     this.popupObjs.forEach((o) => o.destroy());
     this.popupObjs = [];
     this.popupBracket = null;
