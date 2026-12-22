@@ -56,6 +56,7 @@ const mapFailedAt = new Map<string, number>(); // 模式 A 地圖圖失敗冷卻
 // 任務 BGM 延後載入 in-flight（同 flashInFlight 理由：shutdown 不 abort XHR）
 const bgmInFlight = new Map<string, number>();
 const bgmFailedAt = new Map<string, number>(); // 失敗冷卻：25 秒內不重 queue（防 404 以 30fps 狂重試）
+const flashFailedAt = new Map<string, number>(); // ben_loading/win 圖集失敗冷卻（同 bgmFailedAt）
 
 /** Menu 移除 Game 專用圖集（win/popup/map-*）後同步清 in-flight 記錄：
  *  遲到抵達被 Menu 守衛移除時，記錄若殘留，重進 Game 的
@@ -724,12 +725,15 @@ export class GameScene extends Phaser.Scene {
 
   private ensureFlashSheet(key: string, path: string, fw: number, fh: number): void {
     if (this.textures.exists(key) || flashStillLoading(key, false)) return;
+    const failedAt = flashFailedAt.get(key);
+    if (failedAt && performance.now() - failedAt <= 25000) return; // 失敗冷卻（同其他 ensure）
     flashInFlight.set(key, performance.now());
     // 離場期間完成時 loader complete 已被 shutdown 清掉，靠全域
     // TextureManager addtexture 清 in-flight 記錄；失敗時移除永不
     // 觸發的 addtexture once，冷卻重試不累積 listener
     const onAdd = (): void => {
       flashInFlight.delete(key);
+      flashFailedAt.delete(key);
       this.lateAddCleanup.delete(key);
       // 同 ensureModeAMap：其他路徑先入 cache 後本 queue 檔案 error
       // 不可殘留 onErr 誤判（onErr/onComplete 下方宣告，非同步安全）
@@ -756,6 +760,7 @@ export class GameScene extends Phaser.Scene {
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
       this.load.off(`filecomplete-spritesheet-${key}`, onComplete);
       flashInFlight.delete(key);
+      flashFailedAt.set(key, performance.now());
       console.warn(`[GameScene] Flash 圖集載入失敗，已略過並使用 fallback：${key}`);
     };
     this.loadErrCleanup.get(key)?.(); // off 上一 attempt 殘留 onErr/filecomplete
@@ -3185,6 +3190,13 @@ export class GameScene extends Phaser.Scene {
       if (key === combo[idx]) {
         if (idx === combo.length - 1) {
           this.comboIndex.set(combo, 0);
+          // 跳關/ALLTEN 密技繞過 Boss 門/標記/confirm 的多分頁守衛：
+          // 他分頁清檔後舊血統執行會把完成紀錄 delta 疊回新血統
+          // （ALLTEN 復活進度、MAP 重打吞完成 id，第124輪）。stale
+          // 時不執行（同血統/單分頁行為與原版密技完全不變）
+          const staleBlocked = combo === 'SHOWDOWN' || combo === 'ALLTEN'
+            || /^MAP\d\d$/.test(combo);
+          if (staleBlocked && isStaleLineage()) continue;
           if (combo !== 'WINNER' && this.cache.audio.exists('b10_countertick')) {
             audioMgr(this).playSound('b10_countertick', (0.9) * 100, PRI.LOW);
           }

@@ -60,17 +60,32 @@ function resumeAudioContext(): void {
           document.removeEventListener('keydown', retry);
           audioRetryArmed = false;
           if (document.hidden) return;
+          // resumeAll 須等 context 真正 running：非 running 時同步
+          // resumeAll 建的 source 不出聲但 isPlaying=true，之後
+          // context 轉 running 也不會再補救、BGM 永久靜音（第124輪）
           void ctx.resume().then(() => {
-            if (ctx.state !== 'running') armRetry();
+            if (ctx.state === 'running') {
+              if (!document.hidden) game.sound.resumeAll();
+            } else armRetry();
           }).catch(() => armRetry());
-          game.sound.resumeAll();
         };
         document.addEventListener('pointerdown', retry);
         document.addEventListener('keydown', retry);
       };
     armRetry();
-    void ctx.resume().catch(() => { /* locked 時靠手勢重試 */ });
+    void ctx.resume().then(() => {
+      // 同 retry：context running 後才 resumeAll（pauseAll 過的聲音
+      // 延後至此才 resume，語意正確；hidden 期間不 resume）
+      if (ctx.state === 'running' && !document.hidden) game.sound.resumeAll();
+    }).catch(() => { /* locked 時靠手勢重試 */ });
   }
+}
+// context 已 running（或無 WebAudio context）才同步 resumeAll；
+// 非 running 交給 resumeAudioContext 的完成回呼，不同步建死 source
+function resumeSounds(): void {
+  const ctx = (game.sound as Phaser.Sound.WebAudioSoundManager).context;
+  if (!ctx || ctx.state === 'running') game.sound.resumeAll();
+  else resumeAudioContext();
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { game.loop.sleep(); game.sound.pauseAll(); }
@@ -79,8 +94,7 @@ document.addEventListener('visibilitychange', () => {
     // 行動裝置切 App 使 AudioContext 進 interrupted/suspended 後，
     // resumeAll 不會 resume context（pauseOnBlur=false 亦擋 onFocus
     // 恢復路徑），須主動 resume，否則 BGM 永久靜音
-    resumeAudioContext();
-    game.sound.resumeAll();
+    resumeSounds();
   }
 });
 // 來電/Siri/音訊路由切換可使 context 進 interrupted 而頁面仍可見：
@@ -92,8 +106,7 @@ document.addEventListener('visibilitychange', () => {
   if (ctx) {
     ctx.addEventListener('statechange', () => {
       if (!document.hidden && ctx.state !== 'running') {
-        resumeAudioContext();
-        game.sound.resumeAll();
+        resumeAudioContext(); // running 後由完成回呼 resumeAll，不同步建死 source
       }
     });
   }
