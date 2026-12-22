@@ -99,6 +99,13 @@ if (typeof window !== 'undefined') {
       externalProgressPending = true;
     }
   });
+  // bfcache 還原：凍結期間 storage 事件不送達，還原後無旗標時
+  // resync 只比 epoch、同血統推進永不套用（大廳名單/完成數 stale
+  // 至碰門或標記）。persisted 還原一律設 progress 旗標，clear
+  // 優先序由 resync 既有邏輯處理（第122輪）
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) externalProgressPending = true;
+  });
 }
 
 /** LingoFish 實例快取（金鑰排程 521 次 Encipher，只算一次） */

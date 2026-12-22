@@ -2938,6 +2938,9 @@ export class GameScene extends Phaser.Scene {
    * age61~69 blend 90->10 淡出；age70 kill + game.bossDead()（-> WIN_GAME）。
    */
   private bossDeathSequence(e: Enemy): void {
+    // 批次補步 backdate（同非 Boss 死亡路徑）：fxAfter 截止減
+    // aiStepLag，死亡影格/爆炸/淡出/age70 不晚邏輯幀 1-2 幀
+    const lag = this.aiStepLag;
     e.aiDead = true;
     e.setAlpha(1); // PHASE 格死亡 paint 跳過 aiDead，0.3 殘留至 age61 淡出會亮度突跳
     // dead 序列 70 幀（1_135.ls boss_hit/boss_hit_pink 交替閃爍）
@@ -2948,14 +2951,14 @@ export class GameScene extends Phaser.Scene {
     // 影格一幀、整段幀序晚 1 幀（index68 未渲染即 destroy）
     this.applyEnemyFrame(e, 'dead');
     for (let i = 1; i <= 68; i++) { // index1~68 對應 age2~69
-      this.fxAfter(i, () => { if (e.active && seq === this.stateSeq) this.applyEnemyFrame(e, 'dead'); });
+      this.fxAfter(i - lag, () => { if (e.active && seq === this.stateSeq) this.applyEnemyFrame(e, 'dead'); });
     }
     e.setVelocity(0, 0);
     (e.body as Phaser.Physics.Arcade.Body).enable = false;
     const dir = e.flipX ? -1 : 1;
     const { x, y } = e;
     e.setTintFill(0x000000); // age1 foreColor=0
-    this.fxAfter(1, () => { if (e.active) e.clearTint(); }); // age2 foreColor=255
+    this.fxAfter(1 - lag, () => { if (e.active) e.clearTint(); }); // age2 foreColor=255
     const booms: [number, number, number, boolean][] = [
       // [age, xOffset*Dir, posZ, explosion3 vol40]
       [41, -19, 30, true], [45, 45, 69, false], [47, 5, 131, true],
@@ -2963,7 +2966,7 @@ export class GameScene extends Phaser.Scene {
       [52, -24, 73, true], [53, -58, 30, false], [54, 13, 69, true],
     ];
     booms.forEach(([age, ox, posZ, sfx]) => {
-      this.fxAfter(age - 1, () => { // age N 距 age1 為 N-1 幀
+      this.fxAfter(age - 1 - lag, () => { // age N 距 age1 為 N-1 幀
         if (seq !== this.stateSeq) return; // 已換關/結算：勿在新場景爆
         this.playExplosion('bigRobot', x + ox * dir, y, posZ, dir < 0);
         if (sfx && this.cache.audio.exists('b10_explosion3')) {
@@ -2972,11 +2975,11 @@ export class GameScene extends Phaser.Scene {
       });
     });
     for (let age = 61; age <= 69; age++) {
-      this.fxAfter(age - 1, () => {
+      this.fxAfter(age - 1 - lag, () => {
         if (e.active && seq === this.stateSeq) e.setAlpha((100 - (age - 60) * 10) / 100); // blend 90..10
       });
     }
-    this.fxAfter(69, () => { // dead age70
+    this.fxAfter(69 - lag, () => { // dead age70
       if (seq !== this.stateSeq) {
         // WINNER retrigger 已先結算（stateSeq 遞增）：勿誤觸
         // onBossDefeated，但屍體仍須銷毀，否則以當下 alpha（含
@@ -4564,6 +4567,7 @@ export class GameScene extends Phaser.Scene {
     evictLoaderFile(this.load, 'spritesheet', key); // stall 掛住舊檔不擋重試
     this.load.spritesheet(key, `assets/flash/mission_popup_${id}.webp`,
       { frameWidth: 495, frameHeight: 220 });
+    const myFile = queuedLoaderFile(this.load, 'spritesheet', key);
     // 完成判定掛單檔 addtexture，不可用 loader complete：complete 是
     // 整批事件，同批 ben/win 或 stall 後接力的舊請求掛住時永不觸發，
     // 本張已入 cache 卻不清 loading、序列化永久卡死。addtexture 亦
@@ -4587,6 +4591,11 @@ export class GameScene extends Phaser.Scene {
     };
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== key) return;
+      // File 身分判定（第122輪，補齊五處 ensure 之外漏網）：attempt
+      // 擋舊 closure，擋不了跨場景舊 XHR 遲到 error 落在新 attempt
+      // 的 onErr 上（attempt 相符）誤標冷卻、移除 addtexture once，
+      // 新檔抵達無 onAdd 接應、該窗整窗停靜圖 fallback
+      if (myFile && file !== myFile) return;
       // stall watchdog 放行後舊 XHR 遲到 error：舊 closure 不可刷新
       // 失敗冷卻（與 watchdog attempt 守衛一致，第113輪）
       if (this.flashPopupAttempt.get(id) !== attempt) {
@@ -5625,6 +5634,9 @@ export class GameScene extends Phaser.Scene {
     if (e.getData('pendingSpawn')) { e.setData('pendingSpawn', false); e.setVisible(true); }
     if (!e.bossState) this.initBossAI(e);
     this.consumeEnemyPending(e);
+    // 結算期已發射子彈致死：pending DEAD 消費後死亡首幀已套，
+    // 不可再被 ready/run 覆蓋或多跑一幀 bossFrame（同 updateBoss 守衛）
+    if (e.aiDead) return;
     if (e.bossState === 'idle' || e.bossState === 'approach' || e.bossState === 'avoid') {
       (e.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0);
       const run = e.bossState !== 'idle';
