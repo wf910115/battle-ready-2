@@ -48,9 +48,19 @@ export function ensureAudioFile(scene: Phaser.Scene, key: string): void {
     // 場景為單例重用，經 Menu 再進同一 Game 時 prev.scene===scene，
     // 只認換場景會擋重試滿 25 秒（BGM 靜音/pending 窗遺失，第139輪）；
     // 仍在 list 排隊者 queuedLoaderFile 回傳 prev.file 不誤接管
-    const deadPending = (prev.file?.state === 10
-        && queuedLoaderFile(scene.load, 'audio', key) !== prev.file)
-      || (!prev.file && prev.scene !== scene);
+    // 離場期間失敗亦判死（第141輪）：shutdown 清 loaderror listener，
+    // 舊請求失敗無通知、failedAt 無人寫，原擋 pending 補播滿 25 秒
+    // （45~90 主幀補播窗直接過期）。失敗 state 對照 Phaser 本版：
+    // 網路錯誤停 LOADING(11) 且 xhrLoader.onload 已清、HTTP 錯誤停
+    // LOADED(12)（成功同步進 PROCESSING(14)，解碼中不可接管）、
+    // decodeAudioData 失敗 ERRORED(16)。接管後新 attempt 在場景內
+    // 失敗由 onErr 寫冷卻，不狂重試
+    const pf = prev.file;
+    const deadPending = (pf?.state === 10
+        && queuedLoaderFile(scene.load, 'audio', key) !== pf)
+      || pf?.state === 12 || pf?.state === 16
+      || (pf?.state === 11 && !pf.xhrLoader?.onload)
+      || (!pf && prev.scene !== scene);
     if (!deadPending) return;
     // 接管：off 舊場景 attempt 的 listener（其 loader 已 shutdown，
     // off 無害），下方以本場景重新 queue

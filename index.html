@@ -20,4 +20,12 @@ function fitCanvas(){
 }
 new MutationObserver(fitCanvas).observe(document.getElementById('game'),{childList:true});
 addEventListener('resize',fitCanvas);
+// 視窗拖到不同縮放比例螢幕時 DPR 改變不保證送 resize，整數倍
+// 停在舊 DPR 算出值、物理像素非整數倍不均；matchMedia resolution
+// 監聽變化後重新武裝（第141輪）
+function watchDpr(){
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`)
+    .addEventListener('change',()=>{fitCanvas();watchDpr();},{once:true});
+}
+watchDpr();
 </script></body></html>

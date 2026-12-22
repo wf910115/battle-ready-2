@@ -34,15 +34,27 @@ interface Breakable extends Phaser.Physics.Arcade.Image {
 // Flash 圖集 in-flight 跨 create 保留：LoaderPlugin.shutdown 只清
 // list/inflight/queue 與 listeners、不 abort XHR，舊請求照常下載解碼
 // 並 addToCache；不記錄的話重入 Game 會同 key 再 queue 一份、白解碼
-// 一份（popup 約 33MiB、ben+win 約 64MiB）。key -> 開始時刻（牆鐘僅
-// 作 stall 判定，非遊戲時序）；逾 25 秒未到視為失敗允許重 queue
-// （離場期間失敗無 loaderror 通知，靠此逾時自癒）
-const flashInFlight = new Map<string, number>();
+// 一份（popup 約 33MiB、ben+win 約 64MiB）。key -> {開始時刻, File}
+// （牆鐘僅作 stall 判定，非遊戲時序）；逾 25 秒未到視為失敗允許
+// 重 queue。存 File 身分（第141輪，ben_loading 在 Menu 保留紋理
+// 不清記錄）：queue 後未啟動（FILE_PENDING）就離場、或離場期間
+// 失敗（loaderror listener 已被 shutdown 清掉）者，依 state 立即
+// 判死放行重載，不擋滿 25 秒停靜圖；LOADING/PROCESSING 者 XHR
+// 續跑入 cache，不接管避免重複解碼。失敗 state 對照 Phaser 本版：
+// 網路錯誤停 LOADING(11) 且 xhrLoader.onload 已清、HTTP 錯誤停
+// LOADED(12)（成功同步進 PROCESSING(14)）、解碼失敗 ERRORED(16)
+const flashInFlight = new Map<string, { at: number; file?: Phaser.Loader.File }>();
 const FLASH_STALL_MS = 25000;
-function flashStillLoading(key: string, exists: boolean): boolean {
-  const t = flashInFlight.get(key);
-  if (t === undefined) return false;
-  if (exists || performance.now() - t > FLASH_STALL_MS) {
+function flashStillLoading(key: string, exists: boolean,
+  scene?: Phaser.Scene): boolean {
+  const rec = flashInFlight.get(key);
+  if (rec === undefined) return false;
+  const f = rec.file;
+  const dead = f !== undefined && ((f.state === 10 && scene !== undefined
+      && queuedLoaderFile(scene.load, 'spritesheet', key) !== f)
+    || f.state === 12 || f.state === 16
+    || (f.state === 11 && !f.xhrLoader?.onload));
+  if (exists || dead || performance.now() - rec.at > FLASH_STALL_MS) {
     flashInFlight.delete(key);
     return false;
   }
@@ -770,10 +782,12 @@ export class GameScene extends Phaser.Scene {
   }
 
   private ensureFlashSheet(key: string, path: string, fw: number, fh: number): void {
-    if (this.textures.exists(key) || flashStillLoading(key, false)) return;
+    if (this.textures.exists(key) || flashStillLoading(key, false, this)) return;
     const failedAt = flashFailedAt.get(key);
     if (failedAt && performance.now() - failedAt <= 25000) return; // 失敗冷卻（同其他 ensure）
-    flashInFlight.set(key, performance.now());
+    const flashRec: { at: number; file?: Phaser.Loader.File } =
+      { at: performance.now() };
+    flashInFlight.set(key, flashRec);
     // 離場期間完成時 loader complete 已被 shutdown 清掉，靠全域
     // TextureManager addtexture 清 in-flight 記錄；失敗時移除永不
     // 觸發的 addtexture once，冷卻重試不累積 listener
@@ -819,6 +833,7 @@ export class GameScene extends Phaser.Scene {
     evictLoaderFile(this.load, 'spritesheet', key); // stall 掛住舊檔不擋重試
     this.load.spritesheet(key, path, { frameWidth: fw, frameHeight: fh });
     myFile = queuedLoaderFile(this.load, 'spritesheet', key);
+    flashRec.file = myFile; // flashStillLoading 判死用（第141輪）
     this.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
   }
 
@@ -4666,7 +4681,7 @@ export class GameScene extends Phaser.Scene {
     if (this.flashPopupLoading.size > 0) return;
     // 上一場離場時未完成的舊 XHR 仍在下載（shutdown 不 abort）：
     // 不重複 queue，掛 addtexture 等它入 cache 後走同一完成邏輯
-    if (flashStillLoading(key, false)) {
+    if (flashStillLoading(key, false, this)) {
       this.flashPopupLoading.add(id);
       const attempt = (this.flashPopupAttempt.get(id) ?? 0) + 1;
       this.flashPopupAttempt.set(id, attempt);
@@ -4707,11 +4722,14 @@ export class GameScene extends Phaser.Scene {
     this.flashPopupLoading.add(id);
     const attempt = (this.flashPopupAttempt.get(id) ?? 0) + 1;
     this.flashPopupAttempt.set(id, attempt);
-    flashInFlight.set(key, performance.now());
+    const flashRec: { at: number; file?: Phaser.Loader.File } =
+      { at: performance.now() };
+    flashInFlight.set(key, flashRec);
     evictLoaderFile(this.load, 'spritesheet', key); // stall 掛住舊檔不擋重試
     this.load.spritesheet(key, `assets/flash/mission_popup_${id}.webp`,
       { frameWidth: 495, frameHeight: 220 });
     const myFile = queuedLoaderFile(this.load, 'spritesheet', key);
+    flashRec.file = myFile; // flashStillLoading 判死用（第141輪）
     // 完成判定掛單檔 addtexture，不可用 loader complete：complete 是
     // 整批事件，同批 ben/win 或 stall 後接力的舊請求掛住時永不觸發，
     // 本張已入 cache 卻不清 loading、序列化永久卡死。addtexture 亦
