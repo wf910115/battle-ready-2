@@ -108,6 +108,13 @@ export class MenuScene extends Phaser.Scene {
 
   create(): void {
     this.mainFrame = 0; this.frameQueue = []; this.mainTickers.clear(); this.audioClock = 0; this.pageGen = 0; this.introFlashShownGen = -1; this.introMusicWanted = false;
+    // 離場 LoaderPlugin shutdown 清 listener，舊 attempt 回呼永不觸發、
+    // LoadAt 不清會擋重試最長 25 秒；清值+cleanup（failedAt 冷卻保留
+    // 防反覆進出連打；舊回呼以時間戳 token 守衛不 clobber 新 attempt）
+    this.introMusicErrCleanup?.(); this.introMusicErrCleanup = null;
+    this.introFlashErrCleanup?.(); this.introFlashErrCleanup = null;
+    this.introLateCleanup?.(); this.introLateCleanup = null;
+    this.introMusicLoadAt = 0; this.introFlashLoadAt = 0; this.introFallback = null;
     this.newGameIndex = 0; // NEWGAME combo 每進標題重建（1_75/1_99.ls）
     // 測試捷徑：?skip=1 直接進遊戲（不影響正常流程）
     if (new URLSearchParams(location.search).get('skip') === '1') {
@@ -305,7 +312,9 @@ export class MenuScene extends Phaser.Scene {
     if (this.introMusicLoadAt && now - this.introMusicLoadAt <= 25000) return;
     if (this.introMusicFailedAt && now - this.introMusicFailedAt <= 25000) return;
     this.introMusicLoadAt = now;
+    const myLoadAt = now;
     const onComplete = (): void => {
+      if (this.introMusicLoadAt !== myLoadAt) return; // 舊 attempt 不清新值
       this.load.off('loaderror', onErr);
       this.introMusicErrCleanup = null;
       this.introMusicLoadAt = 0;
@@ -314,6 +323,7 @@ export class MenuScene extends Phaser.Scene {
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== 'music_intro') return;
       if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
+      if (this.introMusicLoadAt !== myLoadAt) return;
       this.load.off('loaderror', onErr);
       this.introMusicErrCleanup = null;
       // 失敗時 filecomplete once 永不觸發，不移除則每次重試多留一個孤兒
@@ -346,7 +356,9 @@ export class MenuScene extends Phaser.Scene {
     if (this.introFlashLoadAt
       && performance.now() - this.introFlashLoadAt <= 25000) return;
     this.introFlashLoadAt = performance.now();
+    const myFlashLoadAt = this.introFlashLoadAt;
     const onLate = (): void => {
+      if (this.introFlashLoadAt !== myFlashLoadAt) return; // 舊 attempt 不清新值
       this.introLateCleanup = null;
       this.introFlashErrCleanup = null;
       this.load.off('loaderror', onErr);
@@ -369,6 +381,7 @@ export class MenuScene extends Phaser.Scene {
     const onErr = (file: Phaser.Loader.File): void => {
       if (file.key !== 'flash-intro_anim') return;
       if (myFile && file !== myFile) return; // 舊 attempt 遲到 error 不誤傷本 attempt
+      if (this.introFlashLoadAt !== myFlashLoadAt) return;
       this.load.off('loaderror', onErr);
       this.introFlashErrCleanup = null;
       this.textures.off('addtexture-flash-intro_anim', onLate);
@@ -409,27 +422,38 @@ export class MenuScene extends Phaser.Scene {
       // anim_play_button filmLoop 16f 不循環（filmloop-frames.md）：
       // omni_load_03(3f) -> omni_load_04(3f) -> omni_load_05(10f 停住)，
       // loc (309,346)、81x81 原尺寸、reg (40,40)
-      this.suppressLate++;
-      let dial = this.img(309, 346, 'gui-omni_load_03')?.setOrigin(40 / 81, 40 / 81);
-      this.suppressLate--;
-      if (!dial) { // 遲到補建並直接升到已抵達的最高階（03->04->05 時序已過）
-        const depth = this.imgDepth - 1;
-        this.registerLateGui('gui-omni_load_03', () => {
+      // any-frame（第122輪）：任一階缺席/遲到都不整顆缺席或停在低階。
+      // 依已過主幀選應顯示階（0-2->_03、3-5->_04、6+->_05），該階缺
+      // 則取不超過該階的最高現有幀、全缺取最低現有幀，只升不降
+      const dialKeys = ['gui-omni_load_03', 'gui-omni_load_04', 'gui-omni_load_05'];
+      const dialStart = this.mainFrame;
+      const dialDepth = this.imgDepth;
+      let dial: Phaser.GameObjects.Image | null = null;
+      let dialStage = -1;
+      const applyDial = (): void => {
+        if (this.page !== 'title') return;
+        const want = Math.min(2, Math.floor((this.mainFrame - dialStart) / 3));
+        let stage = -1;
+        for (let s = want; s >= 0; s--) {
+          if (this.textures.exists(dialKeys[s])) { stage = s; break; }
+        }
+        if (stage < 0) stage = dialKeys.findIndex((k) => this.textures.exists(k));
+        if (stage < 0 || stage <= dialStage) return;
+        dialStage = stage;
+        if (!dial?.active) {
           this.suppressLate++;
-          dial = this.img(309, 346, 'gui-omni_load_03')?.setOrigin(40 / 81, 40 / 81);
+          dial = this.img(309, 346, dialKeys[stage])?.setOrigin(40 / 81, 40 / 81) ?? null;
           this.suppressLate--;
-          dial?.setDepth(depth);
-          if (dial && this.textures.exists('gui-omni_load_05')) dial.setTexture('gui-omni_load_05');
-          else if (dial && this.textures.exists('gui-omni_load_04')) dial.setTexture('gui-omni_load_04');
-        });
-      }
-      if (dial) {
-        const d0 = dial;
-        this.afterMainFrames(3, () => { if (d0.active
-          && this.textures.exists('gui-omni_load_04')) d0.setTexture('gui-omni_load_04'); });
-        this.afterMainFrames(6, () => { if (d0.active
-          && this.textures.exists('gui-omni_load_05')) d0.setTexture('gui-omni_load_05'); });
-      }
+          dial?.setDepth(dialDepth);
+        } else {
+          dial.setTexture(dialKeys[stage]).setOrigin(40 / 81, 40 / 81);
+        }
+      };
+      applyDial();
+      dialKeys.filter((k) => !this.textures.exists(k))
+        .forEach((k) => this.registerLateGui(k, applyDial));
+      this.afterMainFrames(3, applyDial);
+      this.afterMainFrames(6, applyDial);
       // play_on 不在 score 340 幀內、腳本無引用（未使用素材）；按鈕即錶盤本身，
       // 以透明點擊區覆蓋 anim_play_button (309,346) 81x81，行為照
       // behavior_NextButton（1_300.ls）：rollover 音、按下位移 (1,2)（錶盤圖

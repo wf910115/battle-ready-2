@@ -10,7 +10,7 @@ import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
-import { bootPending, drainBootPending, evictLoaderFile, queuedLoaderFile } from './BootScene';
+import { bootPending, drainBootPending, evictLoaderFile, isBootPendingActive, queuedLoaderFile } from './BootScene';
 import {
   BREAKABLES, ENEMY_TILE_KIND, LEVEL_BY_MAP, MISSION_TILE_HERO, TILE, TILE_SIZE,
   gridToPos, type BreakableDef, type LevelData,
@@ -859,6 +859,7 @@ export class GameScene extends Phaser.Scene {
     this.hbBandBg = null; this.hbBandFg = null; this.hbHealthText = null; this.bgmPending = false;
     this.countDigits = []; this.bossSegments = []; this.bossRef = null;
     this.msgTop = null; this.msgBottom = null; this.msgFlash = null; this.msgState = null; this.allFade = null;
+    this.pendingBannerSfx = null; // gameFrame 歸零，殘留 pending 會在開局孤兒補播（第122輪）
     this.mainTickers.clear();
     this.mission = null; this.badgesGot = 0; this.bossActive = false;
     this.inBossLevel = false; this.bossBarShown = false;
@@ -1317,6 +1318,28 @@ export class GameScene extends Phaser.Scene {
       if (/^omn_(small|large|green|red|text)_/.test(key)) {
         this.transform?.refreshBadgeLate(key);
         this.transform?.refreshSelectionLate(key);
+      }
+      // 飛行中投射物占位圖遲到換真圖（生成當下登記 lateKey；已 kill
+      // 者次幀銷毀不換、勿 refreshBody 重啟 body；第122輪）
+      if (key.endsWith('_projectile') || key === 'enemy_bullet_05') {
+        for (const grp of [this.shots, this.enemyShots]) {
+          grp?.getChildren().forEach((o) => {
+            const shot = o as Phaser.Physics.Arcade.Image;
+            if (!shot.active || shot.getData('lateKey') !== key
+              || shot.getData('projAlive') === false
+              || shot.texture.key === key) return;
+            shot.setData('lateKey', undefined);
+            shot.setTexture(key).setScale(1, 1);
+            if (key === 'enemy_bullet_05') {
+              shot.setOrigin(shot.flipX ? 11 / 62 : 51 / 62, 0.5);
+            } else {
+              const reg = FRAME_REG[key] ?? EFFECT_REG[key];
+              if (reg) shot.setOrigin(shot.flipX ? 1 - reg[0] : reg[0], reg[1]);
+              else shot.setOrigin(0.5, 0.5);
+            }
+            shot.refreshBody();
+          });
+        }
       }
       // 任務彈窗靜圖（bg/按鈕/bracket）遲到補建缺件；closing 後不復活
       if (key.startsWith('mission_popup_') && this.popupAlien
@@ -2554,8 +2577,12 @@ export class GameScene extends Phaser.Scene {
     alpha: number | number[] = 1, groundY?: number,
     follow?: () => [number, number] | null, // 每幀 setPos 跟隨（bot 攻擊特效）
   ): void {
+    if (!keys.length) return;
     const firstValid = keys.find((k) => this.textures.exists(k));
-    if (!firstValid) return;
+    // 全幀缺圖但仍在背景補載：blank 占位照原時序排程，showAt 逐幀
+    // 重查、遲到幀抵達即接上；永久缺檔維持不播（fallback 由呼叫端）
+    if (!firstValid && !keys.some((k) => isBootPendingActive(k))) return;
+    if (!firstValid) this.ensureBlankTexture();
     const alphaAt = (i: number) => (Array.isArray(alpha) ? alpha[i] ?? 1 : alpha);
     const applyFrame = (img: Phaser.GameObjects.Image, key: string) => {
       img.setTexture(key);
@@ -2563,7 +2590,7 @@ export class GameScene extends Phaser.Scene {
       if (reg) img.setOrigin(flipX ? 1 - reg[0] : reg[0], reg[1]);
       else img.setOrigin(0.5, 1);
     };
-    const img = this.add.image(x, y, firstValid)
+    const img = this.add.image(x, y, firstValid ?? 'blank-1px')
       .setFlipX(flipX).setDepth(groundY ?? y).setAlpha(alphaAt(0)); // zSort locZ=500+posY*10 無額外偏移（1_158.ls）
     this.trackEffect(img);
     // 缺幀照佔一幀（member(0) 空幀，1_166.ls），不壓縮後續時序
@@ -2604,7 +2631,8 @@ export class GameScene extends Phaser.Scene {
     follow?: () => [number, number] | null,
   ): boolean {
     const seq = EFFECT_SEQUENCES[key];
-    if (!seq || !seq.frames.some((f) => this.textures.exists(f))) return false;
+    if (!seq || !seq.frames.some((f) => this.textures.exists(f)
+      || isBootPendingActive(f))) return false; // 永久缺檔回 false 走 swipe fallback
     this.playEffectFrames(seq.frames, x, y - posZ, dir < 0, seq.alphas ?? 1, y,
       follow ? () => { const p = follow(); return p ? [p[0], p[1] - posZ] : null; } : undefined);
     return true;
@@ -3243,6 +3271,9 @@ export class GameScene extends Phaser.Scene {
           ) as Phaser.Physics.Arcade.Image & { dmg: number; splat?: boolean };
           s.dmg = form.damage;
           s.splat = true;
+          if (!this.textures.exists('diamondhead_projectile')) {
+            s.setData('lateKey', 'diamondhead_projectile');
+          }
           s.setDepth(this.player.y).setFlipX(dir < 0);
           this.launchProjectile(s, this.player.y, dir * 35 * 30); // vel 35/幀、posZ60
           if (this.cache.audio.exists('diamondhead_shoot')) {
@@ -3320,6 +3351,7 @@ export class GameScene extends Phaser.Scene {
           dmg: number; payoff?: [string, number]; burstKey?: string;
         };
         s.dmg = form.damage;
+        if (key === 'shot') s.setData('lateKey', `${form.id}_projectile`);
         s.payoff = [payoff, payoffVol];
         s.burstKey = burstKey;
         s.setDepth(this.player.y + offY).setFlipX(dir < 0);
@@ -4420,7 +4452,9 @@ export class GameScene extends Phaser.Scene {
         if (hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
           noteExternalProgress();
         }
-        blocked = this.applyLobbyResync();
+        // resync 無旗標時 epoch 檢查有 1 秒 throttle，漏窗期 stale
+        // 血統仍須擋（isStaleLineage 無 throttle；第122輪）
+        blocked = this.applyLobbyResync() || isStaleLineage();
       }
       const a = blocked ? undefined
         : this.stageAliens().find((al) => al.id === openId);
@@ -5393,6 +5427,7 @@ export class GameScene extends Phaser.Scene {
             e.x + dir * spec.offset, e.y - spec.z, key,
           ) as Phaser.Physics.Arcade.Image & { dmg: number };
           shot.dmg = 10; // 1_370.ls 固定 CHAR_POWER[#CHAR_MINION2]=10
+          if (key !== 'enemy_bullet_05') shot.setData('lateKey', 'enemy_bullet_05');
           shot.setDepth(e.y).setFlipX(dir < 0);
           // reg(51,5)/62x10 僅 enemy_bullet_05 本圖；fallback 占位圖無 reg 依據維持中心
           if (key === 'enemy_bullet_05') {
@@ -5855,15 +5890,26 @@ export class GameScene extends Phaser.Scene {
           const bx = e.x; const by = e.y;
           // bossbullet 飛行圖（圖未填入不呈現，落點仍 splash）
           const [bulletKey, track] = LASER_TRACKS[seg * 2 + (segAge === 3 ? 1 : 0)];
-          if (this.textures.exists(bulletKey)) {
-            const bullet = this.add.image(bx + d * track[0][0], by - 1 - track[0][1], bulletKey)
+          // 缺圖但背景補載中：blank 占位照軌跡排程，抵達即換真圖顯示
+          // （永久缺檔維持不呈現，splash 獨立排程不受影響；第122輪）
+          if (this.textures.exists(bulletKey) || isBootPendingActive(bulletKey)) {
+            if (!this.textures.exists(bulletKey)) this.ensureBlankTexture();
+            const bullet = this.add.image(bx + d * track[0][0], by - 1 - track[0][1],
+              this.textures.exists(bulletKey) ? bulletKey : 'blank-1px')
               .setFlipX(d < 0).setDepth(by - 1); // depth 依地面 posY=by-1（1_140.ls initPos）
-            this.setFrameOrigin(bullet); // reg point（char_Boss Members.csv）
+            if (bullet.texture.key === bulletKey) this.setFrameOrigin(bullet);
+            else bullet.setVisible(false);
             this.trackEffect(bullet);
             track.forEach(([tx, tz], i) => {
               if (i === 0) return;
               this.fxAfter(i - this.aiStepLag, () => {
-                if (bullet.active) bullet.setPosition(bx + d * tx, by - 1 - tz);
+                if (!bullet.active) return;
+                bullet.setPosition(bx + d * tx, by - 1 - tz);
+                if (bullet.texture.key !== bulletKey
+                  && this.textures.exists(bulletKey)) {
+                  bullet.setTexture(bulletKey).setVisible(true);
+                  this.setFrameOrigin(bullet); // reg point（char_Boss Members.csv）
+                }
               });
             });
             this.fxAfter(track.length - this.aiStepLag, () => bullet.destroy());
@@ -5873,7 +5919,7 @@ export class GameScene extends Phaser.Scene {
           this.fxAfter(splashAge - 1 - this.aiStepLag, () => {
             // class_Effect_BossLaserExplosion（1_348.ls）：boss_burst_01~07、
             // pos=落點 p、posZ0；圖未填入 explosionFlash 占位
-            if (this.textures.exists('boss_burst_01')) {
+            if (this.textures.exists('boss_burst_01') || isBootPendingActive('boss_burst_01')) {
               this.playEffectFrames(
                 [1, 2, 3, 4, 5, 6, 7].map((i) => `boss_burst_0${i}`),
                 px, py, d < 0, 1, py);
@@ -7446,8 +7492,10 @@ export class GameScene extends Phaser.Scene {
       if (!hasObj('mission_popup_btn_accept_off')) {
         popupBtn(377, 'mission_popup_btn_accept_off', 2, 2, true);
       }
-      if (this.textures.exists('mission_popup_bracket_1') && !this.popupBracket?.active) {
-        this.popupBracket = img(this.popupAccept ? 377 : 225, 267, 'mission_popup_bracket_1', 10502);
+      const bracketFirst = ['mission_popup_bracket_1', 'mission_popup_bracket_3',
+        'mission_popup_bracket_2'].find((k) => this.textures.exists(k));
+      if (bracketFirst && !this.popupBracket?.active) { // any-frame：_1 缺席不整顆無框
+        this.popupBracket = img(this.popupAccept ? 377 : 225, 267, bracketFirst, 10502);
         // mission_popup_bracket filmLoop 16f 循環：1(7f)->2(1f)->3(7f)->2(1f)
         let bi = 0;
         const seq = [

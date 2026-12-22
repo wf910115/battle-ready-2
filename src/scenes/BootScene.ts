@@ -75,6 +75,14 @@ interface BootPendingFile {
   file?: Phaser.Loader.File; // 本 attempt queue 的 File 物件（loaderror 身分判定）
 }
 export const bootPending: BootPendingFile[] = [];
+
+/** key 是否仍在 Boot stall 背景補載佇列且非失敗冷卻中（25 秒內
+ * 不會抵達者視同永久缺檔，呼叫端維持占位/fallback；第122輪） */
+export function isBootPendingActive(key: string): boolean {
+  const now = performance.now();
+  return bootPending.some((f) => f.key === key
+    && !(f.failedAt && now - f.failedAt <= 25000));
+}
 const bootDrainArmed = new WeakSet<Phaser.Scene>();
 // text filecomplete once 的上一 attempt 清理函式（key -> off）：失敗時
 // once 永不觸發、重 queue 再疊一個，成功全觸發 parse（冪等僅浪費）；
