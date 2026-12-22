@@ -55,6 +55,7 @@ export interface FlashFrameDriver {
 export function playFlashAnim(
   scene: Phaser.Scene, x: number, y: number, key: string, anim: FlashAnim,
   opts: { loop?: boolean; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
+    anchorNextFrame?: boolean; // 事件/addtexture 在 update 外建立：首幀已呈現，錨定下一主幀起算（第148輪）
     origin?: [number, number]; displaySize?: [number, number];
     driver: FlashFrameDriver },
 ): Phaser.GameObjects.Image | null {
@@ -94,12 +95,14 @@ export function playFlashAnim(
   const start = () => {
     if (img.getData('flashStarted')) return; // 防重複註冊 ticker 雙驅動
     img.setData('flashStarted', true);
-    const anchor = opts.driver.now();
+    const anchor = opts.driver.now()
+      + (opts.anchorNextFrame && !opts.delayFrames ? 1 : 0);
     let stop: () => void = () => {};
     const step = () => {
       if (!img.active) { stop(); return; }
       const elapsed = opts.driver.now() - anchor;
-      if (elapsed < 0) { stop(); return; } // mainFrame 重置（場景重入）舊 ticker 自清，不在追上 anchor 後突然續播
+      if (elapsed < -1) { stop(); return; } // mainFrame 重置（場景重入）舊 ticker 自清
+      if (elapsed < 0) return; // anchorNextFrame：首幀建立時已呈現，等下一 tick elapsed=0
       let i: number;
       if (opts.loop) {
         i = elapsed % frames.length;

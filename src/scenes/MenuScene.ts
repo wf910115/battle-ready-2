@@ -377,7 +377,7 @@ export class MenuScene extends Phaser.Scene {
     if (this.introFlashLoadAt
       && performance.now() - this.introFlashLoadAt <= 25000) return;
     // 失敗冷卻（同其他 ensure）：404/解碼失敗時快速進出 INTRO 不
-    // 立即 re-queue 整張圖集；750 主幀 recheck 恰在冷卻屆滿重試
+    // 立即 re-queue 整張圖集；60 主幀 recheck 在冷卻屆滿後 2 秒內重試（第148輪）
     if (this.introFlashFailedAt
       && performance.now() - this.introFlashFailedAt <= 25000) return;
     this.introFlashLoadAt = performance.now();
@@ -396,7 +396,7 @@ export class MenuScene extends Phaser.Scene {
       const late = playFlashAnim(this, 300, 160, 'flash-intro_anim',
         FLASH_INTRO_ANIM,
         { origin: [300 / 600, 120 / 241], displaySize: [600, 225],
-          depth: -1, // 遲到加入須仍在 kirby_dots/標題/文字之下
+          depth: -1, anchorNextFrame: true, // 遲到加入須仍在 kirby_dots/標題/文字之下
           driver: { after: (f, fn) => this.afterMainFrames(f, fn),
             onTick: (cb) => this.onMainTick(cb), now: () => this.mainFrame } });
       if (late) this.introFlashShownGen = this.pageGen;
@@ -452,7 +452,7 @@ export class MenuScene extends Phaser.Scene {
       // 依已過主幀選應顯示階（0-2->_03、3-5->_04、6+->_05），該階缺
       // 則取不超過該階的最高現有幀、全缺取最低現有幀，只升不降
       const dialKeys = ['gui-omni_load_03', 'gui-omni_load_04', 'gui-omni_load_05'];
-      const dialStart = this.mainFrame;
+      const dialStart = this.mainFrame + 1; // 事件/create 建立：stage0 首幀下一 update 才上畫面（第148輪）
       const dialDepth = this.imgDepth;
       let dial: Phaser.GameObjects.Image | null = null;
       let dialStage = -1;
@@ -478,8 +478,8 @@ export class MenuScene extends Phaser.Scene {
       applyDial();
       dialKeys.filter((k) => !this.textures.exists(k))
         .forEach((k) => this.registerLateGui(k, applyDial));
-      this.afterMainFrames(3, applyDial);
-      this.afterMainFrames(6, applyDial);
+      this.afterMainFrames(4, applyDial);
+      this.afterMainFrames(7, applyDial);
       // play_on 不在 score 340 幀內、腳本無引用（未使用素材）；按鈕即錶盤本身，
       // 以透明點擊區覆蓋 anim_play_button (309,346) 81x81，行為照
       // behavior_NextButton（1_300.ls）：rollover 音、按下位移 (1,2)（錶盤圖
@@ -493,7 +493,7 @@ export class MenuScene extends Phaser.Scene {
         if (clicked) dial?.setPosition(310, 348);
         else if (suppressRollover) suppressRollover = false;
         else this.sfx('b10_menurollover', 0.4);
-      }).on('pointerout', () => { if (clicked) dial?.setPosition(309, 346); })
+      }).on('pointerout', () => { suppressRollover = false; if (clicked) dial?.setPosition(309, 346); })
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
           if (p.button !== 0) return;
           clicked = true;
@@ -508,12 +508,22 @@ export class MenuScene extends Phaser.Scene {
       const ptr = this.input.activePointer; // beginSprite：指標已在 rect 內不播 rollover
       if (ptr && hit.getBounds().contains(ptr.x, ptr.y)) {
         suppressRollover = true;
+        // 新物件不在 Phaser _over 內，先移出不觸發 pointerout：
+        // 以 pointermove 監看移出 bounds 清 suppress，免吞再移入的真 rollover（第148輪）
+        const clearOutside = (p: Phaser.Input.Pointer) => {
+          if (!hit.getBounds().contains(p.x, p.y)) {
+            suppressRollover = false;
+            this.input.off('pointermove', clearOutside);
+          }
+        };
+        this.input.on('pointermove', clearOutside);
+        hit.once('destroy', () => this.input.off('pointermove', clearOutside));
         this.input.setDefaultCursor('pointer');
         hit.once('pointerout', () => this.input.setDefaultCursor('default'));
         hit.once('destroy', () => this.input.setDefaultCursor('default'));
       }
       // anim_play_button_bracket initialRect 中心 (309,345)
-      this.makeBracket(309, 345, ['gui-bracket_01', 'gui-bracket_02', 'gui-bracket_03']);
+      this.makeBracket(309, 345, ['gui-bracket_01', 'gui-bracket_02', 'gui-bracket_03'], undefined, true);
       this.renderVersion();
       return;
     }
@@ -582,7 +592,7 @@ export class MenuScene extends Phaser.Scene {
     const c = conf[page];
     if (page === 'intro') {
       const flash = playFlashAnim(this, 300, 160, 'flash-intro_anim', FLASH_INTRO_ANIM,
-        { origin: [300 / 600, 120 / 241], displaySize: [600, 225],
+        { origin: [300 / 600, 120 / 241], displaySize: [600, 225], anchorNextFrame: true,
           driver: { after: (f, fn) => this.afterMainFrames(f, fn),
             onTick: (cb) => this.onMainTick(cb), now: () => this.mainFrame } });
       if (flash) this.introFlashShownGen = this.pageGen;
@@ -603,8 +613,9 @@ export class MenuScene extends Phaser.Scene {
           });
         }
         this.ensureIntroFlash(fallback);
-        // 同頁停留不動時失敗/stall 無重試入口：750 主幀（25 秒）後
-        // 重查，未就緒再 ensure 並續排（pageGen 世代守衛：離頁自動失效）
+        // 同頁停留不動時失敗/stall 無重試入口：每 60 主幀（2 秒）
+        // 重查（ensure 自帶冷卻/in-flight 守衛不 spam；原 750 幀輪詢
+        // 撞冷卻邊界最長延至約 49 秒，第148輪），離頁自動失效
         const gen = this.pageGen;
         const recheck = (): void => {
           // fallback null（靜圖同時缺檔）不可退出重查，改 pageGen 世代守衛
@@ -623,9 +634,9 @@ export class MenuScene extends Phaser.Scene {
             return;
           }
           this.ensureIntroFlash(fallback);
-          this.afterMainFrames(750, recheck);
+          this.afterMainFrames(60, recheck);
         };
-        this.afterMainFrames(750, recheck);
+        this.afterMainFrames(60, recheck);
       }
     } else {
       this.img(300, 160, 'gui-controls_bg'); // score ch2
@@ -636,7 +647,7 @@ export class MenuScene extends Phaser.Scene {
     c.lines.forEach(([key, y, delay]) => this.delayedImg(delay, 300, y, key));
     this.button(240, 375, 'gui-back_on', () => this.goPrev());
     this.button(360, 375, 'gui-next_on', () => this.goNext());
-    this.makeBracket(360, 375, ['gui-brackets_01', 'gui-brackets_02', 'gui-brackets_03']);
+    this.makeBracket(360, 375, ['gui-brackets_01', 'gui-brackets_02', 'gui-brackets_03'], undefined, true);
     this.renderVersion();
   }
 
@@ -676,7 +687,7 @@ export class MenuScene extends Phaser.Scene {
         else if (suppressRollover) suppressRollover = false;
         else this.sfx('b10_menurollover', 0.4);
       })
-      .on('pointerout', () => { if (clicked) b.setPosition(x, y); })
+      .on('pointerout', () => { suppressRollover = false; if (clicked) b.setPosition(x, y); })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (p.button !== 0) return; // Director mouseDown 僅左鍵（1_300/1_301.ls）
         clicked = true;
@@ -696,13 +707,21 @@ export class MenuScene extends Phaser.Scene {
     const ptr = this.input.activePointer;
     if (ptr && b.getBounds().contains(ptr.x, ptr.y)) {
       suppressRollover = true;
+      const clearOutside = (p: Phaser.Input.Pointer) => {
+        if (!b.getBounds().contains(p.x, p.y)) {
+          suppressRollover = false;
+          this.input.off('pointermove', clearOutside);
+        }
+      };
+      this.input.on('pointermove', clearOutside);
+      b.once('destroy', () => this.input.off('pointermove', clearOutside));
       this.input.setDefaultCursor('pointer');
       b.once('pointerout', () => this.input.setDefaultCursor('default'));
       b.once('destroy', () => this.input.setDefaultCursor('default'));
     }
   }
 
-  private makeBracket(x: number, y: number, frames: string[], slot?: number): void {
+  private makeBracket(x: number, y: number, frames: string[], slot?: number, startNext = false): void {
     const avail = frames.filter((f) => this.textures.exists(f));
     const depth = slot ?? this.imgDepth++;
     // 缺幀重建前先移除同幀舊登記：否則每到一幀登記倍增、缺 3 幀
@@ -716,7 +735,7 @@ export class MenuScene extends Phaser.Scene {
           : (x === 240 || x === 360) && this.page !== 'title' && this.page !== 'loadgame'
             ? (this.selectionNext ? 360 : 240) : x;
         this.bracket?.destroy(); this.bracket = null;
-        this.makeBracket(curX, y, frames, depth); // 重建沿用原 depth 槽，不回捲 imgDepth
+        this.makeBracket(curX, y, frames, depth, true); // addtexture 重建首幀下一 update 才上畫面
       }));
     if (!avail.length) return;
     this.bracket = this.add.image(x, y, avail[0]).setDepth(depth);
@@ -733,7 +752,7 @@ export class MenuScene extends Phaser.Scene {
     // anim_*_button_bracket filmLoop 14f 循環：01(6f)->02(1f)->03(6f)->02(1f)
     const seq = avail.length >= 3
       ? [0,0,0,0,0,0, 1, 2,2,2,2,2,2, 1] : avail.map((_, k) => k);
-    let i = 0;
+    let i = startNext ? -1 : 0; // 事件/addtexture 建立首格少畫 1 幀（第148輪）
     const bracket = this.bracket; // 捕獲常數：舊 ticker 不驅動換頁後的新 bracket
     const unsub = this.onMainTick(() => {
       if (!bracket?.active) { unsub(); return; }

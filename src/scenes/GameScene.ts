@@ -2116,7 +2116,7 @@ export class GameScene extends Phaser.Scene {
           this.lateScreen = this.lateScreen.filter(
             (e) => !(e.wait === onEnter && e.key === 'gui-level_load'));
           const late = playFlashAnim(this, 300, 160, 'flash-ben_loading', FLASH_BEN_LOADING,
-            { loop: true, depth: 21001, scrollFactor0: true, origin: [300 / 600, 120 / 241],
+            { loop: true, depth: 21001, scrollFactor0: true, anchorNextFrame: true, origin: [300 / 600, 120 / 241],
               displaySize: [600, 223], driver: this.mainFrameDriver() });
           if (late) {
             this.screenObjs.push(late);
@@ -2238,7 +2238,7 @@ export class GameScene extends Phaser.Scene {
         this.lateScreen = this.lateScreen.filter(
           (e) => !(e.wait === wait && e.key === 'gui-level_load'));
         const late = playFlashAnim(this, 300, 160, 'flash-win_screen', FLASH_WIN_SCREEN,
-          { depth: 21001, scrollFactor0: true, origin: [300 / 600, 125 / 250],
+          { depth: 21001, scrollFactor0: true, anchorNextFrame: true, origin: [300 / 600, 125 / 250],
             driver: this.mainFrameDriver() });
         if (late) {
           this.screenObjs.push(late);
@@ -2290,7 +2290,7 @@ export class GameScene extends Phaser.Scene {
         else if (suppressRollover) suppressRollover = false;
         else sfx('b10_menurollover', 0.4);
       })
-      .on('pointerout', () => { if (clicked) btn.setPosition(ox, oy); })
+      .on('pointerout', () => { suppressRollover = false; if (clicked) btn.setPosition(ox, oy); })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (p.button !== 0) return; // Director mouseDown 只認左鍵（1_300.ls）
         clicked = true;
@@ -2311,13 +2311,21 @@ export class GameScene extends Phaser.Scene {
     const ptr = this.input.activePointer;
     if (ptr && btn.getBounds().contains(ptr.x, ptr.y)) {
       suppressRollover = true;
+      const clearOutside = (p: Phaser.Input.Pointer) => {
+        if (!btn.getBounds().contains(p.x, p.y)) {
+          suppressRollover = false;
+          this.input.off('pointermove', clearOutside);
+        }
+      };
+      this.input.on('pointermove', clearOutside);
+      btn.once('destroy', () => this.input.off('pointermove', clearOutside));
       this.input.setDefaultCursor('pointer');
       btn.once('pointerout', () => this.input.setDefaultCursor('default'));
       btn.once('destroy', () => this.input.setDefaultCursor('default'));
     }
   }
 
-  private screenBracket(x: number, y: number, frames: string[]): void {
+  private screenBracket(x: number, y: number, frames: string[], startNext = false): void {
     const avail = frames.filter((f) => this.textures.exists(f));
     const wait = this.screenWait;
     // 缺幀重建前先移除同幀舊登記：否則每到一幀登記倍增、缺 3 幀
@@ -2327,7 +2335,7 @@ export class GameScene extends Phaser.Scene {
     frames.filter((f) => !this.textures.exists(f)).forEach((f) =>
       this.lateScreen.push({ wait, key: f, build: () => {
         this.screenBracketImg?.destroy(); this.screenBracketImg = null;
-        this.screenBracket(x, y, frames);
+        this.screenBracket(x, y, frames, true); // addtexture 重建首幀下一 update 才上畫面
       } }));
     if (!avail.length) return;
     const img = this.add.image(x, y, avail[0]).setScrollFactor(0).setDepth(21002);
@@ -2344,7 +2352,7 @@ export class GameScene extends Phaser.Scene {
     // anim_playagain_button_bracket filmLoop 14f 循環：01(6f)->02(1f)->03(6f)->02(1f)
     const seq = avail.length >= 3
       ? [0,0,0,0,0,0, 1, 2,2,2,2,2,2, 1] : avail.map((_, k) => k);
-    let i = 0;
+    let i = startNext ? -1 : 0; // 事件/addtexture 建立首格少畫 1 幀（第148輪）
     this.screenBracketUnsub?.();
     this.screenBracketUnsub = this.onMainTick(() => { // filmLoop main 域
       if (!img.active) { this.screenBracketUnsub?.(); this.screenBracketUnsub = null; return; }
@@ -2927,7 +2935,8 @@ export class GameScene extends Phaser.Scene {
     // 新增），新血統磁碟永不記這次完成、回大廳 resync 變未完成。
     // 結算入口先 resync 換 baseline 為磁碟快照再重算（比照 Boss 門；
     // 不 loadMap/buildTerminals，240f 回大廳本就會重建）（第147輪）
-    if (this.completed.has(done.id) && isStaleLineage()) {
+    if (isStaleLineage()
+      || hasUnincorporatedProgress(this.completed, this.score, this.stage)) { // 同血統推進/stale 未完成同型（第148輪）
       noteExternalProgress(); // 繞 resync 1 秒節流（epoch 檢查在 progress 分支）
       const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
       if (sess) {
@@ -4862,7 +4871,7 @@ export class GameScene extends Phaser.Scene {
     if (!fb?.active) return;
     const [ax, ay] = this.ui(300, 136);
     const flash = playFlashAnim(this, ax, ay, key, FLASH_POPUP[id],
-      { depth: 10501, scrollFactor0: true, loop: true, origin: [247 / 495, 110 / 220],
+      { depth: 10501, scrollFactor0: true, loop: true, anchorNextFrame: true, origin: [247 / 495, 110 / 220],
         driver: this.mainFrameDriver() });
     if (!flash) return;
     this.popupFlashShown = true;
@@ -5385,6 +5394,7 @@ export class GameScene extends Phaser.Scene {
     // 706-707）；本幀將到期時不扣能量，延後一幀到期
     this.transform.energyCounting = !popupAtEntry && !screenWaitAtEntry
       && !inputLockedAtEntry && this.player.hp > 0
+      && this.pendingPlayerAction !== 'dead' // 補血後 pending DEAD 不可被到期變回抹消（第148輪）
       && !(this.pendingPlayerAction === 'hit'
         && this.transform.energyLeft <= gameSteps);
     this.transform.updateHudDomain(delta, !popupAtEntry, gameSteps, mainSteps);
@@ -7825,7 +7835,7 @@ export class GameScene extends Phaser.Scene {
       if (bracketFirst && !this.popupBracket?.active) { // any-frame：_1 缺席不整顆無框
         this.popupBracket = img(this.popupAccept ? 377 : 225, 267, bracketFirst, 10502);
         // mission_popup_bracket filmLoop 16f 循環：1(7f)->2(1f)->3(7f)->2(1f)
-        let bi = 0;
+        let bi = first ? 0 : -1; // addtexture 補建首格少畫 1 幀（第148輪）
         const seq = [
           ...Array(7).fill('mission_popup_bracket_1'), 'mission_popup_bracket_2',
           ...Array(7).fill('mission_popup_bracket_3'), 'mission_popup_bracket_2',
