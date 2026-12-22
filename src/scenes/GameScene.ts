@@ -2993,7 +2993,27 @@ export class GameScene extends Phaser.Scene {
     at(210, () => { this.stopMusic(); this.fadeAllToBlack(20); }); // 1_158.ls
     at(240, () => {
       this.settlingMission = null;
-      const justBeat = !wasCompleted;
+      // 結算 8 秒窗口內他分頁才清檔/推進：入口 resync 已過，重打
+      // 已完成英雄 delta 不含該 id 仍被吞、justBeat/count/allDone
+      // 以舊複本判定不播 allcomplete/bossunlock；存檔前再 resync
+      // 一次並以新複本重算 justBeat（wasCompleted 僅供 80f 訊息）。
+      // 正常路徑 baseline=磁碟不誤觸；stage 翻轉後 buildTerminals/
+      // loadMap 本在其後（第150輪）
+      if (isStaleLineage()
+        || hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
+        noteExternalProgress();
+        const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
+        if (sess) {
+          this.completed = new Set(sess.completed);
+          this.score = sess.points;
+          this.displayScore = sess.points;
+          this.scoreTarget = sess.points;
+          this.scoreStart = sess.points;
+          this.scoreTicks = 0;
+          this.stage = sess.stage;
+        }
+      }
+      const justBeat = !this.completed.has(done.id);
       if (justBeat) this.completed.add(done.id);
       saveGame(this.completed, this.score); // MISSION_COMPLETE 240f：標記完成後 SaveManager.save()（1_158.ls）
       // 240f jumpToFrame(SCREEN_GAME-1) 直接重載大廳（1_158.ls），不經
@@ -5716,6 +5736,11 @@ export class GameScene extends Phaser.Scene {
    * 判定照 meleeAttackCheck（1_158.ls）。
    */
   private aiStartAttack(e: Enemy): void {
+    // pending HIT/DEAD 優先於 ATTACK（1_69.ls queue 仲裁 HIT3/DEAD6
+    // >ATTACK2）：投射物登記 pending 後、consume 前 AI choice 到期
+    // 原照常選招，近戰死前打一拳、遠程新 token 子彈在 hit 後照射
+    // （第150輪）；移動(controller 域)不擋，consume 後 busy 接手
+    if (e.getData('pendingAction')) return;
     this.aiSetState(e, 'waiting');
     this.aiResetDelays(e);
     e.setVelocity(0, 0);

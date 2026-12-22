@@ -309,7 +309,10 @@ export class MenuScene extends Phaser.Scene {
    * blend=0 幀用異常 rect、次幀還原穩態；換頁後 page 守衛 */
   private delayedImg(frames: number, x: number, y: number, key: string): void {
     const page = this.page;
-    this.afterMainFrames(frames, () => {
+    // show() 為事件/create 建立、span 第0幀下個 update 才 render，
+    // delay 為 span 內偏移須 +1（比照 blackFade i=-1/dial/bracket
+    // 第148輪；原少 +1 文字與 8 幀淡入整段早 1 幀）（第150輪）
+    this.afterMainFrames(frames + 1, () => {
       if (this.page !== page) return;
       this.suppressLate++; const img = this.img(x, y, key); this.suppressLate--;
       if (!img) { // 遲到補建穩態（不重播 fade，時序已過）
