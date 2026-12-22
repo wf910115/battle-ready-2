@@ -65,6 +65,9 @@ function resumeAudioContext(): void {
           // context 轉 running 也不會再補救、BGM 永久靜音（第124輪）
           void ctx.resume().then(() => {
             if (ctx.state === 'running') {
+              // Phaser 一次性 unlock handler 失敗後 locked 永不清，
+              // AudioManager 守衛使死聲道永不回收；自癒成功同步清
+              (game.sound as { locked: boolean }).locked = false; // 型別唯讀，執行期為一般屬性
               if (!document.hidden) game.sound.resumeAll();
             } else armRetry();
           }).catch(() => armRetry());
@@ -76,7 +79,10 @@ function resumeAudioContext(): void {
     void ctx.resume().then(() => {
       // 同 retry：context running 後才 resumeAll（pauseAll 過的聲音
       // 延後至此才 resume，語意正確；hidden 期間不 resume）
-      if (ctx.state === 'running' && !document.hidden) game.sound.resumeAll();
+      if (ctx.state === 'running') {
+        (game.sound as { locked: boolean }).locked = false; // 型別唯讀，執行期為一般屬性 // 同上：自癒成功清 locked
+        if (!document.hidden) game.sound.resumeAll();
+      }
     }).catch(() => { /* locked 時靠手勢重試 */ });
   }
 }
@@ -111,6 +117,16 @@ document.addEventListener('visibilitychange', () => {
     });
   }
 }
+// 開機即 suspended 時先 arm 手勢重試：原僅 visibility/statechange
+// 才呼叫，唯一解鎖靠 Phaser 一次性 unlock handler，首次手勢
+// resume reject 後監聽全移除、無路徑再 resume 直到切分頁，
+// locked 永不清使死聲道佔滿（第126輪）
+if (!document.hidden) resumeAudioContext();
+// bfcache 還原部分瀏覽器只送 pageshow 不送 visibilitychange，
+// loop.sleep/pauseAll 無喚醒會凍結+靜音；兩者皆冪等（第126輪）
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted && !document.hidden) { game.loop.wake(); resumeSounds(); }
+});
 // 以背景分頁開啟（Ctrl+點擊/還原工作階段）文件初始即 hidden、無
 // visibilitychange，loop 照常啟動以節流約 1 幀/秒推進；READY 在
 // loop.start 之前 sleep 為 no-op，故首幀 POST_STEP 後補檢查

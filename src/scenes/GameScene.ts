@@ -5115,7 +5115,11 @@ export class GameScene extends Phaser.Scene {
         this.markerUpdate(); // updateObjects（1_158.ls:459）：開窗當步碰撞照跑
         this.updateProjectiles();
         if (collideRun) this.updateCollisions();
-        if (this.popupAlien) break; // 之後 popup 分支全凍結（餘數保留）
+        // popup 開窗或碰撞步中段進 CHANGE_LEVEL/WIN（worldFrozen/
+        // screenWait）後剩餘批次步不可再跑投射物/碰撞：changeLevel
+        // 已清 pending，敵彈在此窗登記的 HIT/DEAD 會在 Boss 關
+        // INTRO 被消費、拾取物灌分回血（第126輪；餘數保留同 popup）
+        if (this.popupAlien || this.worldFrozen || this.screenWait) break;
       }
       this.stepLag = 0; // 碰撞後歸零：transform/HUD/fx drain 期間恆 0
     }
