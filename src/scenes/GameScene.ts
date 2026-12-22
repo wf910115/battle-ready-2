@@ -5131,7 +5131,6 @@ export class GameScene extends Phaser.Scene {
     if (this.transform.wheelHeld || this.popupAlien || this.screenWait || this.worldFrozen) {
       this.projClock = this.feedDiscard(this.projClock, delta); // 恆餵丟步保相位
     } else {
-      const collideRun = !this.inputLocked() || this.settlePhase || this.player.hp <= 0;
       this.projClock = this.capAcc(this.projClock + delta);
       // 先算本批步數供 stepLag（第125輪）：碰撞步同步排程（pickupBlink/
       // burst/damageBreakable/pendingDue）截止 backdate 至邏輯幀；
@@ -5142,7 +5141,14 @@ export class GameScene extends Phaser.Scene {
         this.stepLag = projSteps - 1 - step;
         this.markerUpdate(); // updateObjects（1_158.ls:459）：開窗當步碰撞照跑
         this.updateProjectiles();
-        if (collideRun) this.updateCollisions();
+        // collideRun 逐歩判定（第130輪）：原批次外以批次末判定，
+        // inputLock 批次中段到期時碰撞早 1-2 步啟動（COUNTDOWN
+        // 未結束先結算拾取/敵彈）；inputLocked 為 logicalFrame
+        // 讀取，逐歩即精確邏輯幀判定，settlePhase/hp 中段變化
+        // 逐歩重算亦更貼原版逐幀語意（結算/死亡碰撞照跑）
+        if (!this.inputLocked() || this.settlePhase || this.player.hp <= 0) {
+          this.updateCollisions();
+        }
         // popup 開窗或碰撞步中段進 CHANGE_LEVEL/WIN（worldFrozen/
         // screenWait）後剩餘批次步不可再跑投射物/碰撞：changeLevel
         // 已清 pending，敵彈在此窗登記的 HIT/DEAD 會在 Boss 關
@@ -5869,7 +5875,10 @@ export class GameScene extends Phaser.Scene {
       }
       case 'hit': { // ACTION_HIT repeat4：影格 age1-4、busy 可見 5f（1_136/1_46.ls）
         body.setVelocity(0, 0);
-        if (age === 2 && e.bossHitLatch) {
+        // age>=2（第130輪）：pending 逾期 2 幀消費時 bossAge 直接
+        // 對齊 2、bossFrame 先 ++ 成 3，age===2 永不成立整段遺失
+        // angry 擲骰；latch 擲後即清、age>=4 亦清，無重擲風險
+        if (age >= 2 && e.bossHitLatch) {
           e.bossHitLatch = false;
           if (e.hp / (e.maxHp ?? 1000) < 0.5 && Phaser.Math.Between(1, 3) === 1) {
             e.bossAngry = true;

@@ -90,6 +90,36 @@ const bootDrainArmed = new WeakSet<Phaser.Scene>();
 // 新 attempt 註冊前先 off 舊的，累積上限每 key 一個（第109輪）
 const bootTextCleanup = new Map<string, () => void>();
 
+/** 中和已棄 File 的遲到回呼（第128-130輪）：image handler 全拆
+ * （blob URL 先 revoke 防洩漏——onload=null 後 Phaser 的
+ * revokeObjectURL 永不執行）；HTML5AudioFile（無 WebAudio）data 為
+ * Audio[]、無 xhrLoader，逐一拆 handler 並移除 src。locked 路徑
+ * （無 WebAudio+觸控）load() 不掛 handler、改 setTimeout(onLoad.bind)
+ * 假完成，拆 handler 擋不住已 bind 的 timeout：遲到 onLoad 會把
+ * 已移除 src 的 Audio[] addToCache、cache.exists 從此恆真使
+ * ensure 永遠 early-return、該曲整 session 永久靜音——Phaser
+ * onLoad 首行 `if (this.loaded) return`，loaded=true 是唯一能擋
+ * 已 bind timeout 的旗標（事後改寫 onLoad 無效，bind 已捕捉原函式；
+ * 第130輪）。evict 與 drain 跨場景 abort 共用，兩路徑行為一致 */
+function neutralizeLoaderFileData(f: Phaser.Loader.File): void {
+  const data = (f as unknown as { data?: unknown }).data;
+  if (Array.isArray(data)) {
+    for (const a of data as HTMLAudioElement[]) {
+      a.oncanplaythrough = null; a.onerror = null;
+      a.removeAttribute('src');
+    }
+    const ff = f as unknown as Record<string, unknown>;
+    ff.loaded = true;
+    ff.onLoad = () => { /* evicted */ };
+    ff.onError = () => { /* evicted */ };
+    ff.onProgress = () => { /* evicted */ };
+  } else if (data && typeof data === 'object' && 'onload' in data) {
+    const img = data as HTMLImageElement;
+    if (img.src?.startsWith('blob:')) URL.revokeObjectURL(img.src);
+    img.onload = null; img.onerror = null;
+  }
+}
+
 /** 同場景 stall 重試前先踢掉掛住的舊 file：Phaser addFile 的 keyExists
  * 檢查 list/inflight/queue，同 type+key 衝突靜默丟棄新檔——不 evict
  * 的「重試」只是刷新 in-flight 時間戳、無新請求，無限假重試循環 */
@@ -110,23 +140,9 @@ export function evictLoaderFile(
       if (f.type !== type || f.key !== key) continue;
       f.resetXHR(); // 先拆 onload/onerror，防 abort 後回呼 nextFile
       try { f.xhrLoader?.abort(); } catch { /* 已完成 */ }
-      // 中和遲到回呼（第128/129輪）：image handler 全 set 皆拆（queue
-      // 解碼遲到完成防重複 addToCache/filecomplete 誤清新 attempt；
-      // blob URL 先 revoke 防洩漏——onload=null 後 Phaser 的
-      // revokeObjectURL 永不執行）；HTML5AudioFile（無 WebAudio）
-      // data 為 Audio[]、無 xhrLoader，遲到 oncanplaythrough 同樣
-      // 會 nextFile 誤觸新 attempt，逐一拆 handler 並移除 src
-      const data = (f as unknown as { data?: unknown }).data;
-      if (Array.isArray(data)) {
-        for (const a of data as HTMLAudioElement[]) {
-          a.oncanplaythrough = null; a.onerror = null;
-          a.removeAttribute('src');
-        }
-      } else if (data && typeof data === 'object' && 'onload' in data) {
-        const img = data as HTMLImageElement;
-        if (img.src?.startsWith('blob:')) URL.revokeObjectURL(img.src);
-        img.onload = null; img.onerror = null;
-      }
+      // 中和遲到回呼（第128-130輪，含 HTML5 locked timeout）：
+      // queue 解碼遲到完成防重複 addToCache/filecomplete 誤清新 attempt
+      neutralizeLoaderFileData(f);
       if (setName === 'queue') {
         // onProcessComplete noop 維持 queue-only：inflight 檔被塞回
         // queue 會卡住 loader complete（第129輪稽核）
@@ -219,6 +235,9 @@ export function drainBootPending(scene: Phaser.Scene): void {
       if (st === 11 && f.file) { // LOADING：殺舊 XHR 再立即 re-queue 防重複下載
         f.file.resetXHR();
         try { f.file.xhrLoader?.abort(); } catch { /* 已完成 */ }
+        // HTML5Audio 無 xhrLoader，handler/timeout 仍綁舊 loader：
+        // 與 evict 同中和（第130輪），靠下方新 attempt 補齊入 cache
+        neutralizeLoaderFileData(f.file);
       }
       // FILE_PENDING(10)/無 file：已死（或 ensure 並行者由下方 preExisting
       // 身分判定接管），落入立即 re-queue
