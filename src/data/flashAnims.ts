@@ -109,7 +109,7 @@ export function playFlashAnim(
       + (opts.anchorNextFrame && !opts.delayFrames ? 1 : 0);
     let stop: () => void = () => {};
     const step = () => {
-      if (!img.active) { stop(); return; }
+      if (!img.active || !img.visible) { freezeOver?.destroy(); freezeOver = null; stop(); return; }
       const elapsed = opts.driver.now() - anchor;
       if (elapsed < -1) { stop(); return; } // mainFrame 重置（場景重入）舊 ticker 自清
       if (elapsed < 0) return; // anchorNextFrame：首幀建立時已呈現，等下一 tick elapsed=0
