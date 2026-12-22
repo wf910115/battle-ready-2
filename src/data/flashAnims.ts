@@ -54,7 +54,7 @@ export interface FlashFrameDriver {
 
 export function playFlashAnim(
   scene: Phaser.Scene, x: number, y: number, key: string, anim: FlashAnim,
-  opts: { loop?: boolean; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
+  opts: { loop?: boolean; loopFrom?: number; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
     anchorNextFrame?: boolean; // 事件/addtexture 在 update 外建立：首幀已呈現，錨定下一主幀起算（第148輪）
     origin?: [number, number]; displaySize?: [number, number];
     driver: FlashFrameDriver },
@@ -105,7 +105,11 @@ export function playFlashAnim(
       if (elapsed < 0) return; // anchorNextFrame：首幀建立時已呈現，等下一 tick elapsed=0
       let i: number;
       if (opts.loop) {
-        i = elapsed % frames.length;
+        // loopFrom：首輪播完整段，之後只循環 loopFrom..末幀（彈窗跑字
+        // loop 跳過開場滑入段，避免每輪對話框/英雄卡空白閃爍重演）
+        const lf = opts.loopFrom ?? 0;
+        i = elapsed < frames.length ? elapsed
+          : lf + ((elapsed - frames.length) % (frames.length - lf));
       } else if (elapsed >= frames.length - 1) {
         i = frames.length - 1; // 停在最後一幀（原版 SWF 末幀 stop）
         stop();

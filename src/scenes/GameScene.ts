@@ -4892,7 +4892,7 @@ export class GameScene extends Phaser.Scene {
     if (!fb?.active) return;
     const [ax, ay] = this.ui(300, 136);
     const flash = playFlashAnim(this, ax, ay, key, FLASH_POPUP[id],
-      { depth: 10501, scrollFactor0: true, loop: true, anchorNextFrame: true, origin: [247 / 495, 110 / 220],
+      { depth: 10501, scrollFactor0: true, loop: true, loopFrom: 29, anchorNextFrame: true, origin: [247 / 495, 110 / 220],
         driver: this.mainFrameDriver() });
     if (!flash) return;
     this.popupFlashShown = true;
@@ -7805,7 +7805,7 @@ export class GameScene extends Phaser.Scene {
       });
       const flash = FLASH_POPUP[a.id]
         ? playFlashAnim(this, ax, ay, `flash-popup-${a.id}`, FLASH_POPUP[a.id],
-          { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: true, origin: [247 / 495, 110 / 220],
+          { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: true, loopFrom: 29, origin: [247 / 495, 110 / 220],
             driver: this.mainFrameDriver() })
         : null;
       if (flash) { this.popupFlashShown = true; this.popupObjs.push(flash); }
