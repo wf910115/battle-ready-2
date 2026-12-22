@@ -1793,12 +1793,12 @@ export class GameScene extends Phaser.Scene {
    * enterWait 被取消造成 screenReady 永假軟鎖），靠 active/token/
    * screenWait 守衛自清（score 視覺本屬 main 域，1_80.ls）。
    */
-  private afterMainFrames(frames: number, fn: () => void, exempt = false): void {
+  private afterMainFrames(frames: number, fn: () => void, exempt = false, noBackdate = false): void {
     this.frameQueue.push({
       // 同 afterFrames 中央 backdate：markerUpdate 碰撞步開彈窗的
       // anim_in/STATE_INFO 排程不晚 stepLag 主幀；i<lag 的幀 due 落入
       // 過去，下個 drain 步依 order 依序執行、末幀正確（第127輪）
-      due: this.mainFrame - this.stepLag - this.fxDrainLag + frames, domain: 'main', // fx drain 回呼同減（第134輪，兩 lag 互斥不雙減）
+      due: this.mainFrame - (noBackdate ? 0 : this.stepLag + this.fxDrainLag) + frames, domain: 'main', // fx drain 回呼同減（第134輪，兩 lag 互斥不雙減）；noBackdate=彈窗開窗逐幀必畫（第144輪，開窗當批 stepLag 致 anim_in 跳幀/STATE_INFO 提早）
       seq: exempt ? -1 : this.stateSeq, order: this.queueOrder++, fn,
     });
   }
@@ -3623,6 +3623,7 @@ export class GameScene extends Phaser.Scene {
             this.damageEnemy(e, 15, undefined, 0, overdue); // 同上，同幀啟動
           }
         });
+        this.stepLag = overdue; // 可破壞物整組排程錨定判定幀（第144輪，同敵人/特效 overdue；damageBreakable 內無顯式減法不雙減）
         [...this.barrels.getChildren()].forEach((obj) => {
           const b = obj as Breakable;
           if (b.active && !b.broken && !b.getData('pendingSpawn') && !b.getData('pendingDestroy') && check(b.x, b.baseY - TILE_SIZE / 2, b.def?.size ?? 25)) {
@@ -3630,6 +3631,7 @@ export class GameScene extends Phaser.Scene {
             this.damageBreakable(b, 15); // CHAR_POWER[#CHAR_BEN]
           }
         });
+        this.stepLag = 0;
         const sfx = hit ? 'b10_punch1' : 'miss_med';
         audioMgr(this).playSound(sfx, (0.8) * 100, PRI.LOW);
         profile.hooks?.onAttack?.(hit);
@@ -7632,7 +7634,7 @@ export class GameScene extends Phaser.Scene {
           .setOrigin(259 / screen.width, regY / screen.height);
       };
       if (i === 0) apply();
-      else this.afterMainFrames(i, apply, true); // filmLoop main 域（1_114.ls）
+      else this.afterMainFrames(i, apply, true, true); // filmLoop main 域（1_114.ls）；noBackdate 逐幀必畫（第144輪）
     });
   }
 
@@ -7682,7 +7684,7 @@ export class GameScene extends Phaser.Scene {
     const screen = img(300, 160, 'mission_popup_screen_1', 10503);
     screen.setData('popupScreen', true).setVisible(false);
     this.playPopupScreenAnim(screen, POPUP_ANIM_IN);
-    // STATE_INFO（第 5 幀，main.frame 域：popup 期間 gameFrame 停）
+    // STATE_INFO（第 5 幀，main.frame 域：popup 期間 gameFrame 停；noBackdate 不因開窗當批提早，第144輪）
     this.afterMainFrames(5, () => {
       if (!this.popupAlien || this.popupClosing) return;
       this.popupInfoReady = true; // STATE_INFO init：keyMgr.addListener（1_114.ls）
@@ -7790,7 +7792,7 @@ export class GameScene extends Phaser.Scene {
         if (this.popupAlien === a && this.popupInfoReady && !this.popupClosing) buildInfo();
       };
       buildInfo();
-    });
+    }, false, true);
   }
 
   /** button_Start / button_Cancel：STATE_CLOSE，音效 menubuttondown vol 40 */

@@ -242,7 +242,7 @@ export function drainBootPending(scene: Phaser.Scene): void {
         const bs = b.state;
         if (bs === 14) continue; // PROCESSING 解碼中
         if (bs === 10 && queuedLoaderFile(scene.load, f.type, f.key) === b) continue;
-        if (bs === 11 && b.xhrLoader?.onload && f.queuedScene === scene) continue;
+        if (bs === 11 && b.xhrLoader?.onload) continue; // 不分場景存活（第144輪，同 flashStillLoading/ensureAudio；掛死由 queuedAt 到期接管）
         if (bs === 11) { // 同 own file 判死：殺舊 XHR+中和 handler
           b.resetXHR();
           try { b.xhrLoader?.abort(); } catch { /* 已完成 */ }
@@ -259,8 +259,7 @@ export function drainBootPending(scene: Phaser.Scene): void {
       if (st === 10 && queuedLoaderFile(scene.load, f.type, f.key) === f.file) {
         continue; // 仍在目前 loader list 排隊，活著
       }
-      if (st === 11 && f.file.xhrLoader?.onload
-        && f.queuedScene === scene) continue; // 同場景下載中，活著
+      if (st === 11 && f.file.xhrLoader?.onload) continue; // 下載中活著不分場景（第144輪）
       if (st === 11) { // LOADING：殺舊 XHR 再立即 re-queue 防重複下載
         f.file.resetXHR();
         try { f.file.xhrLoader?.abort(); } catch { /* 已完成 */ }
@@ -277,6 +276,16 @@ export function drainBootPending(scene: Phaser.Scene): void {
     // ensure 的 File；誤登記 f.file 會在該檔 error 時誤標 failedAt
     // 冷卻 25 秒（第123輪）。先捕捉既存檔，登記時比對身分
     const preExisting = queuedLoaderFile(scene.load, f.type, f.key);
+    // evict 前先借用存活的 ensure 並行檔（第144輪）：原先 evict 把
+    // preExisting 踢掉後 q 永不等於它、borrowedFile 判死分支不可達，
+    // 且 ensure 檔被殺重下載、失敗時 ensure 端卡 25 秒。state
+    // 10/11/14 存活者借用（queued=true 確保 load.start 啟動 list 中
+    // 借用檔）；12/13/16/17/18 落入 evict+自有 queue
+    if (preExisting && [10, 11, 14].includes(preExisting.state)) {
+      f.file = undefined; f.borrowedFile = preExisting;
+      f.queuedScene = scene; f.queuedAt = now; queued = true;
+      continue;
+    }
     evictLoaderFile(scene.load, f.type, f.key);
     if (f.type === 'image') scene.load.image(f.key, f.url);
     else if (f.type === 'spritesheet') {
