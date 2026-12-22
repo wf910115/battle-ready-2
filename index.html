@@ -9,8 +9,9 @@
 // 線上版畫質不如本機；非整數縮放會糊，整數倍不會）
 function fitCanvas(){
   const c=document.querySelector('canvas'); if(!c) return;
-  const k=Math.max(1,Math.floor(Math.min(innerWidth/600,innerHeight/400)));
-  const w=Math.min(innerWidth,600*k), h=w*400/600;
+  const s=Math.min(innerWidth/600,innerHeight/400);
+  const k=s>=1?Math.floor(s):s; // 矮/窄視窗等比縮小完整塞入，不裁 HUD
+  const w=600*k, h=400*k;
   c.style.width=w+'px'; c.style.height=h+'px';
 }
 new MutationObserver(fitCanvas).observe(document.getElementById('game'),{childList:true});

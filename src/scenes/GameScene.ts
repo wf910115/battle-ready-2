@@ -1180,6 +1180,13 @@ export class GameScene extends Phaser.Scene {
     kb.on('keydown-DOWN', (e: KeyboardEvent) => {
       if (this.freshPress(e) && this.popupAlien) this.onLeftRight(-1);
     });
+    // WASD 移動玩家彈窗切換對稱（CONTROLS 圖明示 WASD，A/D 已綁、W/S 補齊）
+    kb.on('keydown-W', (e: KeyboardEvent) => {
+      if (this.freshPress(e) && this.popupAlien) this.onLeftRight(-1);
+    });
+    kb.on('keydown-S', (e: KeyboardEvent) => {
+      if (this.freshPress(e) && this.popupAlien) this.onLeftRight(-1);
+    });
     kb.on('keydown-SPACE', (event: KeyboardEvent) => {
       if (!this.freshPress(event)) return; // 連發由 update 輪詢（1_76/1_89.ls）；失焦 repeat 恢復第134輪
       if (this.screenWait) {
