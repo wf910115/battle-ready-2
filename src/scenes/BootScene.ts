@@ -814,6 +814,10 @@ export class BootScene extends Phaser.Scene {
     // 四呼叫點皆有靜圖 fallback，未載完先碰標記只該次走 fallback 不崩潰
     this.load.spritesheet('flash-intro_anim', 'assets/flash/intro_anim.webp',
       { frameWidth: 600, frameHeight: 241 });
+    // 彈窗中間文字完整幀裁切圖（跑完停住覆蓋，190x175）
+    for (const a of ALIENS) {
+      this.load.image(`popup-text-${a.id}`, `assets/flash/popup_text_${a.id}.png`);
+    }
 
     // ---- core 共用互動元件（原版素材） ----
     for (const asset of CORE_ASSETS) {

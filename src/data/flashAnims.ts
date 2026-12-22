@@ -54,7 +54,7 @@ export interface FlashFrameDriver {
 
 export function playFlashAnim(
   scene: Phaser.Scene, x: number, y: number, key: string, anim: FlashAnim,
-  opts: { loop?: boolean; loopFrom?: number; freezeBubble?: { frame: number; at: number }; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
+  opts: { loop?: boolean; loopFrom?: number; freezeBubble?: { frame: number; at: number; textureKey?: string }; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
     anchorNextFrame?: boolean; // 事件/addtexture 在 update 外建立：首幀已呈現，錨定下一主幀起算（第148輪）
     origin?: [number, number]; displaySize?: [number, number];
     driver: FlashFrameDriver },
@@ -95,11 +95,11 @@ export function playFlashAnim(
   // 中間文字框停住覆蓋層（彈窗三部分：左小玟/中文字/右英雄；
   // 文字跑完後覆蓋完整幀裁切，左右在下層照常 loop）
   let freezeOver: Phaser.GameObjects.Image | null = null;
-  if (opts.freezeBubble && scene.textures.get(key).has(String(opts.freezeBubble.frame))) {
-    // 裁切後 origin 以裁切尺寸計算，位置須手動對準中間框中心：
-    // 全幀左緣 x-247，框左緣 +145、寬 190 → 中心 x-7；上緣 y-110+25、高 175 → 中心 y+2.5
-    freezeOver = scene.add.image(x - 7, y + 2.5, key, opts.freezeBubble.frame)
-      .setCrop(145, 25, 190, 175).setOrigin(0.5, 0.5).setVisible(false);
+  if (opts.freezeBubble?.textureKey && scene.textures.exists(opts.freezeBubble.textureKey)) {
+    // 中間框中心：全幀左緣 x-247，框左緣 +145、寬 190 → 中心 x-7；
+    // 上緣 y-110+25、高 175 → 中心 y+2.5。覆蓋圖為預裁切 PNG，不用 setCrop
+    freezeOver = scene.add.image(x - 7, y + 2.5, opts.freezeBubble.textureKey)
+      .setOrigin(0.5, 0.5).setVisible(false);
     if (opts.depth !== undefined) freezeOver.setDepth(opts.depth + 1);
     if (opts.scrollFactor0) freezeOver.setScrollFactor(0);
     img.once('destroy', () => freezeOver?.destroy());
