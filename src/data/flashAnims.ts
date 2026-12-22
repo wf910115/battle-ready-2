@@ -96,7 +96,7 @@ export function playFlashAnim(
   // 左小玟/右英雄動畫在下層照常 loop，覆蓋不碰左右
   let freezeOver: Phaser.GameObjects.Image | null = null;
   if (opts.freezeBubble && scene.textures.exists(opts.freezeBubble.textureKey)) {
-    freezeOver = scene.add.image(x - 3, y + 5, opts.freezeBubble.textureKey)
+    freezeOver = scene.add.image(x - 6, y + 5, opts.freezeBubble.textureKey)
       .setOrigin(0.5, 0.5).setVisible(false);
     if (opts.depth !== undefined) freezeOver.setDepth(opts.depth + 1);
     if (opts.scrollFactor0) freezeOver.setScrollFactor(0);
