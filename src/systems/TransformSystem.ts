@@ -623,6 +623,28 @@ export class TransformSystem {
   /** ROTATE 名稱字圖/選中指標缺圖隱藏：遲到抵達重跑 showSelection，
    *  不必等下次切換（15 幀）；尚未選中時 ben 名同理補顯 */
   refreshSelectionLate(key: string): void {
+    // SELECT/TIME_UP 名稱字圖遲到補顯（第123輪）：init showName 缺圖
+    // 隱藏，原只在 TRANSFORMED/IDLE 才補上、整段名稱區空白
+    if (this.state === OmnitrixState.STATE_SELECT && this.pendingForm
+      && key === `omn_text_${this.pendingForm.id === 'ripjaw' ? 'ripjaws' : this.pendingForm.id}`) {
+      this.showName(this.pendingForm);
+      return;
+    }
+    if (this.state === OmnitrixState.STATE_TIME_UP && this.currentForm
+      && key === `omn_text_${this.currentForm.id === 'ripjaw' ? 'ripjaws' : this.currentForm.id}`) {
+      this.showName(this.currentForm);
+      return;
+    }
+    // DEACTIVATE ben 名遲到補顯：僅 wheelText 不可見時（TIME_UP 來者
+    // 可見英雄名不可覆蓋，同 init 守衛）
+    if (this.state === OmnitrixState.STATE_DEACTIVATE && key === 'omn_text_ben'
+      && !this.wheelText.visible && this.scene.textures.exists(key)) {
+      this.wheelText.setTexture(key);
+      const f = this.scene.textures.getFrame(key);
+      if (f && f.width > 0) this.wheelText.setOrigin(48 / f.width, 7 / f.height);
+      this.wheelText.setVisible(true);
+      return;
+    }
     if (this.state !== OmnitrixState.STATE_ROTATE) return;
     if (key.startsWith('omn_text_') || key.startsWith('omn_large_lite_select_')) {
       if (this.selected >= 0) this.showSelection();

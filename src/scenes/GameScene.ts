@@ -3783,6 +3783,9 @@ export class GameScene extends Phaser.Scene {
           this.enemyShots.clear(true, true);
           const [rx, ry] = this.levelStartPos ?? this.currentMap.start;
           this.player.setPosition(rx, ry); // 該地圖 TILE_MAP_START 起點
+          this.snapView(rx, ry); // 重生傳送鏡頭直接到位（同進關 snapView）：
+          // 不 snap 時 updateView 滑行掃圖、updateStreaming 沿途 spawn
+          // 敵人即 VOID 永不 despawn，等於免費掃圖啟動整段路徑（第123輪）
           this.player.busy = false;
           this.player.invincible = false;
           this.transform.shadowFormId = null;
@@ -3809,6 +3812,7 @@ export class GameScene extends Phaser.Scene {
         this.enemyShots.clear(true, true);
         const [rx, ry] = this.levelStartPos ?? this.currentMap.start;
         this.player.setPosition(rx, ry);
+        this.snapView(rx, ry); // 同上：重生鏡頭直接到位、不滑行掃圖 spawn
         this.player.busy = false;
         this.player.invincible = false;
         this.transform.shadowFormId = null;
@@ -7557,6 +7561,16 @@ export class GameScene extends Phaser.Scene {
     // 第 30 幀：accepted 才 startMission，done=1（密技跳關 changeLevel 後取消）
     this.afterMainFrames(30, () => {
       this.closeMissionPopup();
+      // 彈窗停留期間他分頁清檔（開窗前 resync 已跑完、血統其後才變）：
+      // accept 進任務完成時 saveGame delta 以 stale baseline 計，該英雄
+      // 完成 id 被吞、白打一關（第123輪）。不進任務、latch 還原 idle，
+      // 下一碰撞 markerUpdate 走既有 resync/擋開窗；不強制 resync 避
+      // 變身中 stage 翻轉 loadMap 顧慮
+      if (accept && isStaleLineage()) {
+        const l = this.markerLatch.get(a.id);
+        if (l) l.state = 'idle';
+        return;
+      }
       if (accept) this.startMission(a);
     });
   }

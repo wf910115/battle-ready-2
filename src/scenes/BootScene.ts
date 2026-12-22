@@ -173,6 +173,11 @@ export function drainBootPending(scene: Phaser.Scene): void {
   for (const f of bootPending) {
     if (f.queuedAt && now - f.queuedAt <= 25000) continue;
     if (f.failedAt && now - f.failedAt <= 25000) continue;
+    // 同 key 已被 ensure 排入且已進 queue 階段（下載完處理中）時，
+    // Phaser keyExists 靜默丟棄 drain 新檔、queuedLoaderFile 找到的是
+    // ensure 的 File；誤登記 f.file 會在該檔 error 時誤標 failedAt
+    // 冷卻 25 秒（第123輪）。先捕捉既存檔，登記時比對身分
+    const preExisting = queuedLoaderFile(scene.load, f.type, f.key);
     evictLoaderFile(scene.load, f.type, f.key);
     if (f.type === 'image') scene.load.image(f.key, f.url);
     else if (f.type === 'spritesheet') {
@@ -193,7 +198,11 @@ export function drainBootPending(scene: Phaser.Scene): void {
         () => scene.load.off(`filecomplete-text-${f.key}`, onTextDone));
       scene.load.once(`filecomplete-text-${f.key}`, onTextDone);
     } else continue;
-    f.file = queuedLoaderFile(scene.load, f.type, f.key);
+    const q = queuedLoaderFile(scene.load, f.type, f.key);
+    // q===preExisting：既存檔在 queue 存活、新檔被丟棄，登記 undefined
+    // 不誤標，靠 queuedAt 25 秒 recheck（ensure 成功 prune、失敗接管）；
+    // preExisting 在 list/inflight 者已被 evict、新檔必為不同物件
+    f.file = q && q !== preExisting ? q : undefined;
     f.queuedAt = now;
     queued = true;
   }
