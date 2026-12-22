@@ -25,7 +25,10 @@ addEventListener('resize',fitCanvas);
 // 監聽變化後重新武裝（第141輪）
 function watchDpr(){
   matchMedia(`(resolution: ${devicePixelRatio}dppx)`)
-    .addEventListener('change',()=>{fitCanvas();watchDpr();},{once:true});
+    // fitCanvas 改 CSS 尺寸後須 dispatch resize：Phaser ScaleManager
+    // 的 canvasBounds/displayScale 只在 refresh（resize 監聽）重算，
+    // 不送 resize 時點擊座標仍用舊 bounds 換算偏移（第142輪）
+    .addEventListener('change',()=>{fitCanvas();dispatchEvent(new Event('resize'));watchDpr();},{once:true});
 }
 watchDpr();
 </script></body></html>

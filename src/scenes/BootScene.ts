@@ -220,19 +220,29 @@ export function drainBootPending(scene: Phaser.Scene): void {
   for (const f of bootPending) {
     if (f.failedAt && now - f.failedAt <= 25000) continue;
     if (f.queuedAt && now - f.queuedAt <= 25000) {
-      // 同場景 attempt 還在下載：寬限跳過。跨場景（第125輪）：上一場景
-      // LoaderPlugin.shutdown 清 list/inflight/queue+listener 但不 abort
-      // XHR——list 檔永不啟動必死、inflight error handler 已被清，
-      // 原一律擋滿 25 秒（Menu drain 上千檔快速進 Game 時全占位）。
-      // 依 File.state 分流（phaser loader/const.js）
-      if (!f.queuedScene || f.queuedScene === scene) continue;
-      const st = f.file?.state;
-      if (st === 13 || st === 16) { // FILE_FAILED/FILE_ERRORED：補寫冷卻不重打
+      // 依 File.state 分流判死（第125/142輪）：LoaderPlugin.shutdown
+      // 清 list/inflight/queue+listener 但不 abort XHR——list 檔永不
+      // 啟動必死、inflight error handler 已被清。場景為單例重用，
+      // queuedScene===scene 不保證 attempt 存活（shutdown 後重入同
+      // 場景同樣已死），故不以場景身分分流、純看狀態（比照第141輪
+      // flashStillLoading/ensureAudio 判準）：PENDING 且不在目前
+      // loader 集合、LOADED(12) 停滯（成功同步進 PROCESSING(14)，
+      // 停 12 只剩 HTTP 錯誤或 loader 已 shutdown）、LOADING 且
+      // xhrLoader.onload 已清（網路錯誤）皆判死立即接管，不擋滿
+      // 25 秒；仍在目前 loader 排隊/下載/解碼者寬限跳過不誤接管
+      if (!f.file) continue; // ensure 並行接管中（preExisting），等 recheck
+      const st = f.file.state;
+      if (st === 12 || st === 13 || st === 16) { // LOADED停滯/FAILED/ERRORED：補寫冷卻不重打
         f.failedAt = now; f.queuedAt = 0; f.file = undefined; f.queuedScene = undefined;
         continue;
       }
-      if (st === 12 || st === 14) continue; // LOADED/PROCESSING 解碼中：等入 cache prune
-      if (st === 11 && f.file) { // LOADING：殺舊 XHR 再立即 re-queue 防重複下載
+      if (st === 14) continue; // PROCESSING 解碼中：等入 cache prune
+      if (st === 10 && queuedLoaderFile(scene.load, f.type, f.key) === f.file) {
+        continue; // 仍在目前 loader list 排隊，活著
+      }
+      if (st === 11 && f.file.xhrLoader?.onload
+        && f.queuedScene === scene) continue; // 同場景下載中，活著
+      if (st === 11) { // LOADING：殺舊 XHR 再立即 re-queue 防重複下載
         f.file.resetXHR();
         try { f.file.xhrLoader?.abort(); } catch { /* 已完成 */ }
         // HTML5Audio 無 xhrLoader，handler/timeout 仍綁舊 loader：
