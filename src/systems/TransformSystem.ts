@@ -757,6 +757,21 @@ export class TransformSystem {
       .setVisible(true);
   }
 
+  /** core-transform-bg 遲到：輪盤按住/變身中占位矩形即時升級真圖，
+   * 保留 visible/alpha 與 bgFlip 相位（第120輪；原只在下次 showGreenBg 升級，
+   * 按住期間整段深綠矩形蓋畫面） */
+  refreshGreenBgLate(): void {
+    if (!this.greenBg || this.greenBg instanceof Phaser.GameObjects.Image) return;
+    if (!this.scene.textures.exists('core-transform-bg')) return;
+    const { width, height } = this.scene.scale;
+    const wasVisible = this.greenBg.visible;
+    const alpha = this.greenBg.alpha;
+    this.greenBg.destroy();
+    this.greenBg = this.scene.add.image((300 * width) / 600, (200 * height) / 400, 'core-transform-bg')
+      .setScrollFactor(0).setDepth(9050).setVisible(wasVisible).setAlpha(alpha)
+      .setFlipX(this.bgFlip);
+  }
+
   private hideGreenBg(): void {
     this.greenBg?.setVisible(false);
     this.ray?.setVisible(false);

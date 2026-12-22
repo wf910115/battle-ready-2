@@ -1174,6 +1174,8 @@ export class GameScene extends Phaser.Scene {
       }
       // 常駐燈只在 setState 呼叫 updateLiteOpen，IDLE 期間遲到不亮
       if (key.includes('_lite_open_')) this.transform?.refreshLiteOpen();
+      // 變身綠光底圖遲到：輪盤按住期間占位矩形即時升級（第120輪）
+      if (key === 'core-transform-bg') this.transform?.refreshGreenBgLate();
       this.player?.refreshExternalFrame(key); // 輪盤蹲姿影格遲到補套
       if (key === 'hud_fader_black') this.ensureAllFader(); // 淡幕物件先建好，進行中 allFade 由 updateHudTimers 套 alpha
       // HUD 橫幅 ingame/white_flash 遲到：占位物件就地換真圖（僅 blank
@@ -1181,7 +1183,7 @@ export class GameScene extends Phaser.Scene {
       if ((key.startsWith('ingame_') || key === 'white_flash') && this.msgState) {
         const swapMsg = (img: Phaser.GameObjects.Image | null, k: string) => {
           if (!img?.active || img.texture.key !== 'blank-1px') return;
-          img.setTexture(k).setScale(1, 1);
+          img.setTexture(k).setScale(1, 1).setVisible(true); // go 期 apply 曾因缺圖設 invisible
           const r = GameScene.MSG_REG[k];
           if (r) img.setOrigin(r[0], r[1]);
           if (this.msgState?.name === 'bosslocked' && k !== 'white_flash') {
@@ -1193,6 +1195,14 @@ export class GameScene extends Phaser.Scene {
         if (key === 'white_flash' && this.msgFlash?.active
           && this.msgFlash.texture.key === 'blank-1px') {
           this.msgFlash.setTexture(key).setScale(1, 1).setOrigin(0.5, 0.5);
+        }
+        // go/bigGO 遲到：重套當幀 apply 立即恢復可見/正確圖，不等下一幀
+        // （apply 為位置/alpha/visible 純設定，同幀重跑冪等；第120輪）
+        if (this.msgState.name === 'go'
+          && (key === this.msgState.topKey || key === this.msgState.bottomKey
+            || key === 'ingame_bigGO_top' || key === 'ingame_bigGO_bottom'
+            || key === 'white_flash')) {
+          this.msgState.apply(this.msgState.applied);
         }
       }
       // 模式 A 整張地圖圖遲到：目前地圖即補上；非本關/原版關期間
@@ -3988,14 +3998,18 @@ export class GameScene extends Phaser.Scene {
           // bigGO 幀集合 {22,23,24,26,28,29,30}、white_flash 偶數幀
           // α0.5（filmloop-frames.md anim_text_go，非奇偶交替）
           const big = [22, 23, 24, 26, 28, 29, 30].includes(frame);
-          const tk = big ? 'ingame_bigGO_top' : topKey;
-          const bk = big ? 'ingame_bigGO_bottom' : bottomKey;
+          // bigGO 遲到缺席時退回 go 圖顯示（原整段 invisible，go 圖
+          // 第28f後抵達也永不顯示；第120輪）
+          const bigTop = big && this.textures.exists('ingame_bigGO_top');
+          const bigBot = big && this.textures.exists('ingame_bigGO_bottom');
+          const tk = bigTop ? 'ingame_bigGO_top' : topKey;
+          const bk = bigBot ? 'ingame_bigGO_bottom' : bottomKey;
           if (this.textures.exists(tk)) { top.setTexture(tk); setMsgOrigin(top, tk); }
           if (this.textures.exists(bk)) { bottom.setTexture(bk); setMsgOrigin(bottom, bk); }
           top.setVisible(this.textures.exists(tk));
           bottom.setVisible(this.textures.exists(bk));
-          top.setPosition(big ? 306 : 300, big ? 189 : 195);
-          bottom.setPosition(294, big ? 211 : 206);
+          top.setPosition(bigTop ? 306 : 300, bigTop ? 189 : 195);
+          bottom.setPosition(294, bigBot ? 211 : 206);
           flash?.setAlpha(frame % 2 === 0 ? 0.5 : 0).setVisible(frame % 2 === 0);
         } else if (isGo) {
           top.setVisible(true); bottom.setVisible(true);
@@ -4013,14 +4027,13 @@ export class GameScene extends Phaser.Scene {
         const i = frame - (total - 6) - 1; // 0..5
         flash?.setAlpha(flashAlpha[Math.min(i, 3)]).setVisible(i < 3);
         if (isGo) {
-          if (this.textures.exists('ingame_bigGO_top')) {
-            top.setTexture('ingame_bigGO_top'); setMsgOrigin(top, 'ingame_bigGO_top');
-          }
-          if (this.textures.exists('ingame_bigGO_bottom')) {
-            bottom.setTexture('ingame_bigGO_bottom'); setMsgOrigin(bottom, 'ingame_bigGO_bottom');
-          }
-          top.setVisible(this.textures.exists('ingame_bigGO_top'));
-          bottom.setVisible(this.textures.exists('ingame_bigGO_bottom'));
+          // 滑出期 bigGO 缺席同退回 go 圖（第120輪）
+          const tk = this.textures.exists('ingame_bigGO_top') ? 'ingame_bigGO_top' : topKey;
+          const bk = this.textures.exists('ingame_bigGO_bottom') ? 'ingame_bigGO_bottom' : bottomKey;
+          if (this.textures.exists(tk)) { top.setTexture(tk); setMsgOrigin(top, tk); }
+          if (this.textures.exists(bk)) { bottom.setTexture(bk); setMsgOrigin(bottom, bk); }
+          top.setVisible(this.textures.exists(tk));
+          bottom.setVisible(this.textures.exists(bk));
           // anim_text_go 滑出 loc（filmloop-frames.md）
           top.setPosition([306, 257, 207, 157, 107, 56][i], 189).setAlpha(outAlphaTop[i]);
           bottom.setPosition([294, 346, 398, 450, 502, 554][i], 211).setAlpha(outAlphaBot[i]);
@@ -4368,13 +4381,19 @@ export class GameScene extends Phaser.Scene {
     // latch 只在碰撞當幀查 playerBusy，下一幀開窗前玩家可能已開輪盤/
     // 吃致命傷/進倒數：開窗再查一次，彈窗不可蓋在輪盤/死亡序列上
     // （gameFrame 凍結會停格死亡、ACCEPT 進任務 loadMap 滿血取消死亡）。
-    // 不開時 latch 已轉 inactive，玩家仍站標記上、busy 結束後碰撞
-    // 會重新 latch，不會永久遺失彈窗
+    // 不開時 latch 還原 idle（第120輪）：原轉 inactive 後碰撞只設
+    // touched、inactive 不開窗，玩家站著不動永不重開，須離開再回來；
+    // 還原 idle 後 busy 結束、仍站標記上者由碰撞重新 idle->active，
+    // busy 期間被擊退離開者無 touched 不會在標記外誤開
     if (openId && !this.popupAlien && !this.mission && !this.inBossLevel
       && !this.player.busy && !this.transform.busy && !this.inputLocked()
       && !this.pendingPlayerAction && this.player.hp > 0) {
       const a = this.stageAliens().find((al) => al.id === openId);
       if (a) this.openMissionPopup(a);
+      else { const l = this.markerLatch.get(openId); if (l) l.state = 'idle'; }
+    } else if (openId) {
+      const l = this.markerLatch.get(openId);
+      if (l) l.state = 'idle';
     }
     // 大廳靠近終端機（250px 內）預載該英雄 popup 圖集，開窗時通常已就緒；
     // ensurePopupFlash 內部去重/失敗記憶，每幀呼叫無成本
