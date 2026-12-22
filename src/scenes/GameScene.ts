@@ -1619,14 +1619,14 @@ export class GameScene extends Phaser.Scene {
     // 推進）：gameFrame 索引式，popup/載入凍結、CHANGE_LEVEL 照跑自動成立；
     // 新 fade 直接覆寫 allFade（單一 allFadeDelta 語意）
     this.allFader?.setVisible(true).setAlpha(1);
-    this.allFade = { startFrame: this.gameFrame, frames, toBlack: false };
+    this.allFade = { startFrame: this.logicalFrame(), frames, toBlack: false }; // backdate 第127輪：同 render updateHudTimers 以 i=lag 跳至邏輯幀 alpha（catch-up）
   }
 
   /** fadeAllToBlack(frames)（1_73.ls）：allFader blend 0->100 共 frames 幀 */
   private fadeAllToBlack(frames = 10): void {
     this.ensureAllFader(); // 缺圖也登記，遲到補建（同 fadeAllFromBlack）
     this.allFader?.setVisible(true).setAlpha(0);
-    this.allFade = { startFrame: this.gameFrame, frames, toBlack: true };
+    this.allFade = { startFrame: this.logicalFrame(), frames, toBlack: true }; // 同上
   }
 
   /** HUD 域每 render 步進：訊息橫幅 + allFade（gameFrame 索引，冪等） */
@@ -1663,6 +1663,13 @@ export class GameScene extends Phaser.Scene {
    * nextScreen：music_intro 淡出、b10_menubuttondown vol40。
    * 版面座標照 score loc（score-spans.txt LOAD_LEVEL/LOAD_BOSS 幀段）。
    */
+  /** 邏輯幀：批次補步（delta 67-100ms cap 3 步）時 gameFrame/mainFrame
+   * 已在 update 前段推至批次末，AI/碰撞步內寫入的 game 域錨點
+   * （afterFrames/lockInput/橫幅/allFade/冷卻/levelStartFrame）須減
+   * stepLag 回到該步的邏輯幀（第127輪，同第125輪 fxAfter 中央減 lag；
+   * 無掉幀 stepLag 恆 0、恆等）。哨兵值（=0 清除/null）不經此 helper */
+  private logicalFrame(): number { return this.gameFrame - this.stepLag; }
+
   /**
    * 以原版幀數排程狀態事件（gameFrame 域，class_Game 狀態齡
    * gameFrame-gameStateAt，1_158.ls）：due = 排程當下 gameFrame + frames，
@@ -1673,7 +1680,11 @@ export class GameScene extends Phaser.Scene {
    */
   private afterFrames(frames: number, fn: () => void, atFrame?: number): void {
     this.frameQueue.push({
-      due: (atFrame ?? this.gameFrame) + frames, domain: 'game',
+      // 中央 backdate（第127輪 game 域錨點統一）：批次補步時 gameFrame
+      // 已推至批次末，碰撞/AI 步內排程以邏輯幀 logicalFrame 計截止，
+      // 不晚 stepLag 幀；顯式 atFrame 已是邏輯幀（pendingDue backdate
+      // 後傳入）不雙減。drain 回呼/主步 stepLag=0，逐幀等價
+      due: (atFrame ?? this.logicalFrame()) + frames, domain: 'game',
       seq: this.stateSeq, order: this.queueOrder++, fn,
     });
   }
@@ -1688,7 +1699,10 @@ export class GameScene extends Phaser.Scene {
    */
   private afterMainFrames(frames: number, fn: () => void, exempt = false): void {
     this.frameQueue.push({
-      due: this.mainFrame + frames, domain: 'main',
+      // 同 afterFrames 中央 backdate：markerUpdate 碰撞步開彈窗的
+      // anim_in/STATE_INFO 排程不晚 stepLag 主幀；i<lag 的幀 due 落入
+      // 過去，下個 drain 步依 order 依序執行、末幀正確（第127輪）
+      due: this.mainFrame - this.stepLag + frames, domain: 'main',
       seq: exempt ? -1 : this.stateSeq, order: this.queueOrder++, fn,
     });
   }
@@ -2823,7 +2837,7 @@ export class GameScene extends Phaser.Scene {
     });
     this.player.stopMoving();
     this.pendingPlayerAction = null; // VICTORY(7) 取代 pending HIT（1_69.ls）
-    this.player.playAction('victory');
+    this.player.playAction('victory', { startFrame: this.logicalFrame() }); // 碰撞尾觸發 backdate（第127輪）
     // GAMESTATE_MISSION_COMPLETE（1_158.ls）：init stopMusic + b10_game_win vol60；
     // 20f awesome / 80f missioncomplete|masteredhero / 150f progresssaved /
     // 210f stopMusic + fadeAllToBlack(20) / 240f 直接重載大廳（不經載入畫面）
@@ -3057,7 +3071,7 @@ export class GameScene extends Phaser.Scene {
     });
     this.player.stopMoving();
     this.pendingPlayerAction = null; // VICTORY(7) 取代 pending HIT（1_69.ls）
-    this.player.playAction('victory'); // GAMESTATE_WIN_GAME：player ACTION_VICTORY（1_158.ls）
+    this.player.playAction('victory', { startFrame: this.logicalFrame() }); // GAMESTATE_WIN_GAME：player ACTION_VICTORY（1_158.ls；fx drain stepLag=0 不變）
     // GAMESTATE_WIN_GAME（1_158.ls）：init stopMusic + b10_game_win vol80、
     // 20f bossdefeated、180f fadeAllToBlack(20)、220f 離場；不 hideBossHealth
     this.stopMusic();
@@ -3651,7 +3665,7 @@ export class GameScene extends Phaser.Scene {
       // bugbot/nosebot age13 explosion1 vol80、15f；largebugbot/mechbot/flying age13 explosion4 vol80、15f
       e.aiDead = true;
       e.setAlpha(1); // PHASE 格死亡 paint 跳過 aiDead，alpha 0.3 殘留整個死亡序列
-      e.setData('deadFrame', this.gameFrame);
+      e.setData('deadFrame', this.logicalFrame()); // backdate 第127輪（目前無讀取者，一致性）
       e.setVelocity(0, 0);
       (e.body as Phaser.Physics.Arcade.Body).enable = false;
       // 死亡動作 age1 foreColor=0 黑剪影、age2=255（1_58/1_206/1_211 等）
@@ -3888,7 +3902,7 @@ export class GameScene extends Phaser.Scene {
   /** 鎖輸入 N 幀：以 gameFrame 計，與狀態序列同一時鐘（切分頁/卡頓不脫節；
    * 原版 class_Game 以 gameStateAt/gameFrame 計幀，1_158.ls） */
   private lockInput(frames: number): void {
-    this.inputLockFrame = Math.max(this.inputLockFrame, this.gameFrame + frames);
+    this.inputLockFrame = Math.max(this.inputLockFrame, this.logicalFrame() + frames); // backdate 第127輪（max 保既有較長鎖）
     this.player?.stopMoving();
   }
 
@@ -4004,7 +4018,7 @@ export class GameScene extends Phaser.Scene {
         audioMgr(this).playSound('b10_miss_window', (0.8) * 100, PRI.LOW);
       } else {
         this.pendingBannerSfx = { key: 'b10_miss_window', vol: (0.8) * 100,
-          expireFrame: this.gameFrame + (name === 'go' ? 35 : durFrames) };
+          expireFrame: this.logicalFrame() + (name === 'go' ? 35 : durFrames) }; // backdate 第127輪
       }
     }
     const isGo = name === 'go';
@@ -4123,7 +4137,7 @@ export class GameScene extends Phaser.Scene {
     };
     // _messageStartFrame=gameFrame（1_320.ls）：第 1 幀同步呈現，
     // 之後 updateHudTimers 以 gameFrame 索引推進（popup 凍結自動成立）
-    this.msgState = { startFrame: this.gameFrame, applied: 1, apply, name, topKey, bottomKey };
+    this.msgState = { startFrame: this.logicalFrame(), applied: 1, apply, name, topKey, bottomKey }; // backdate 第127輪：apply(1) 同步呈現後 updateHudTimers 跳至 f=lag+1 邏輯幀
     apply(1);
   }
 
@@ -4137,7 +4151,7 @@ export class GameScene extends Phaser.Scene {
         audioMgr(this).playSound('b10_big_success', (0.8) * 100, PRI.LOW);
       } else {
         this.pendingBannerSfx = { key: 'b10_big_success', vol: (0.8) * 100,
-          expireFrame: this.gameFrame + 35 };
+          expireFrame: this.logicalFrame() + 35 }; // 同上（countdown 主步 stepLag=0 不變）
       }
     });
   }
@@ -4360,7 +4374,7 @@ export class GameScene extends Phaser.Scene {
         // 冷卻 300f；開門只 setState，本幀碰撞跑完才 startBoss
         if (!this.mission && !this.inBossLevel && !playerBusy
           && this.playerTouched(o.x, o.y, 40)
-          && this.gameFrame - this.levelStartFrame - this.bossDoorMsgAt > 300) {
+          && this.logicalFrame() - this.levelStartFrame - this.bossDoorMsgAt > 300) { // 讀寫同 logical（第127輪），否則冷卻早 1-2 幀觸發
           // 走動中閒置閘門不套用 resync：觸門前強制同步一次，免他分頁
           // 清檔後以 stale 全破複本繞過門檻（或他分頁全破誤報 bosslocked）。
           // 變身中不強制（型態與新 stage 不一致），改以 stale 擋門；
@@ -4388,7 +4402,7 @@ export class GameScene extends Phaser.Scene {
           // objects 快照迴圈須中斷，免舊 marker/pickup 以新位置判定
           if (flipped) break;
           if (!flipped) {
-          this.bossDoorMsgAt = this.gameFrame - this.levelStartFrame;
+          this.bossDoorMsgAt = this.logicalFrame() - this.levelStartFrame; // 負值（相位差）為 truthy、冷卻數學正確，勿 clamp 0
           if (!isStaleLineage()
             && this.stageAliens().every((a) => this.completed.has(a.id))) {
             this.pendingStartBoss = true;
@@ -4405,8 +4419,8 @@ export class GameScene extends Phaser.Scene {
           if (this.badgesGot >= this.badgesPerMission) {
             this.pendingCompleteMission = true;
           } else if (!this.findMoreMsgAt
-            || this.gameFrame - this.levelStartFrame - this.findMoreMsgAt > 300) {
-            this.findMoreMsgAt = this.gameFrame - this.levelStartFrame;
+            || this.logicalFrame() - this.levelStartFrame - this.findMoreMsgAt > 300) { // 同 bossDoor 讀寫同 logical
+            this.findMoreMsgAt = this.logicalFrame() - this.levelStartFrame; // 負值勿 clamp（會重開首次豁免）
             this.showHudMessage('findmore', 45);
           }
         }
@@ -6329,7 +6343,7 @@ export class GameScene extends Phaser.Scene {
     this.exitPos = this.currentMap.exit;
     // 與 loadOriginalLevel 相同重置：findmore 冷卻/首次豁免、marker latch、
     // 串流登記不可跨模式 A 任務殘留
-    this.levelStartFrame = this.gameFrame;
+    this.levelStartFrame = this.logicalFrame(); // backdate 第127輪（resync 翻轉碰撞步 loadMap）
     this.bossDoorMsgAt = 0;
     this.findMoreMsgAt = 0;
     // markerLatch/streamMeta 已於上方模式 A 大廳登記，不可在此 clear 抹掉
@@ -6362,7 +6376,7 @@ export class GameScene extends Phaser.Scene {
    * 可破壞物照 class_BreakableObject_* 參數生成（health/footprint/hilite/after/音效）。
    */
   private loadOriginalLevel(id: string, level: LevelData): void {
-    this.levelStartFrame = this.gameFrame; // gameFrame/touchedAt/sumoCardMsgAt 每關歸零
+    this.levelStartFrame = this.logicalFrame(); // gameFrame/touchedAt/sumoCardMsgAt 每關歸零（backdate 第127輪）
     this.bossDoorMsgAt = 0;
     this.findMoreMsgAt = 0;
     this.markerLatch.clear();

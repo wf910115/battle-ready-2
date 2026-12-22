@@ -245,6 +245,14 @@ export function saveGame(
     lastSubmitted = submitted;
     baselineEpoch = opts?.merge === false ? readEpoch() : epoch;
     if (opts?.merge === false) externalClearPending = false;
+    // extra/stage 寫入前再複查 epoch（第127輪）：主寫入成功後、extra
+    // union 寫入前他分頁 clearSave 時，extra 會把 stage2 完成 id 寫回
+    // 新血統、孤兒 stage remove 會刪新血統 stage key。baseline 已推進
+    // 不回退，externalClearPending 供 resync 收尾（RMW 縮窗延伸）
+    if (opts?.merge !== false && readEpoch() !== epoch) {
+      externalClearPending = true;
+      return;
+    }
     // 第二階段完成 id 不在原版十位 propList，另存 key 不動原版格式
     //（比照 STAGE_KEY）；否則每次 save 被靜默丟棄、重開消失
     // extra 同樣 union 磁碟值；十位未滿時為孤兒紀錄不重存（同 getSession guard）
