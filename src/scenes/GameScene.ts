@@ -637,6 +637,26 @@ export class GameScene extends Phaser.Scene {
   private pendingWheelRelease = false; // 輪盤按住中開彈窗、放開 X 被吞的延遲放開
   private popupQueueSeq = 0; // 彈窗 X 延遲佇列世代：密技跳關遞增使舊佇列失效
   private xPhysicallyDown = false; // popup 佇列執行時 X 是否仍按住
+  // 事件型按鍵失焦 repeat 恢復（第134輪，比照第132輪 X）：Phaser 失焦
+  // resetKeys 後按住回前景只送 repeat keydown，原 !e.repeat 擋死永不觸發
+  // （Menu/彈窗方向/Space/Esc/Enter/密技）。physicallyDown 記錄實體按下、
+  // 失焦清空，repeat 且未登記視為新按下（原版 KeyManager 失焦送 keyUp、
+  // 回前景 0->1 重送）；正常長按已登記仍擋，連發語意不變。同一事件多
+  // handler（方向+密技）以 WeakMap 快取結果防第二次誤判。
+  private physicallyDown = new Set<string>();
+  private freshPressCache = new WeakMap<KeyboardEvent, boolean>();
+  private freshPress(e: KeyboardEvent): boolean {
+    const cached = this.freshPressCache.get(e);
+    if (cached !== undefined) return cached;
+    let fresh = false;
+    if (!e.isComposing) {
+      const was = this.physicallyDown.has(e.code);
+      this.physicallyDown.add(e.code);
+      fresh = !e.repeat || !was;
+    }
+    this.freshPressCache.set(e, fresh);
+    return fresh;
+  }
   private bgmUnlocked = false; // 瀏覽器自動播放：首次按鍵/載入畫面確認後才 startMusic
   private viewClock = 0;
   private posZListenersBound = false; // scene events shutdown 不清除，只綁一次
@@ -869,7 +889,7 @@ export class GameScene extends Phaser.Scene {
     this.popupClosing = false; this.popupInfoReady = false; this.markerLatch.clear();
     this.pendingUntransform = false; this.popupTransformKey = false;
     this.pendingDeactivate = false; this.pendingWheelRelease = false;
-    this.xPhysicallyDown = false;
+    this.xPhysicallyDown = false; this.physicallyDown.clear();
     this.screenObjs = []; this.screenWait = null; this.screenReady = false;
     this.screenIsWin = false; this.screenBracketUnsub = null; this.screenBracketImg = null; this.lateScreen = []; this.screenImgDepth = 0;
     this.hbSegments = []; this.scoreDigits = []; this.scoreCommas = [];
@@ -984,6 +1004,7 @@ export class GameScene extends Phaser.Scene {
       () => this.player, // 變身綠光時玩家同步亮綠色閃爍
     );
     this.transform.getGameFrame = () => this.gameFrame; // omnitrix age 錨定（1_147.ls）
+    this.transform.onOneShotSfx = (k, v, p, e) => this.playOneShotSfx(k, v, p, e); // 第134輪
     this.player.getGameFrame = () => this.gameFrame; // 序列 startFrame 錨定（1_69.ls actionStartAt）
     // transformPlayer（1_158.ls）：變回小班時地面非 #normal -> 死亡而非變回
     this.transform.onIllegalUntransform = () => {
@@ -1095,7 +1116,7 @@ export class GameScene extends Phaser.Scene {
       this.transform.onXUp(this.time.now);
     });
     // 視窗失焦：原版 KeyManager 輪詢失焦送 keyUp（1_77.ls:72-84），輪盤按住中視同放開 X
-    const onBlur = () => { this.xPhysicallyDown = false; this.attackQueued = false;
+    const onBlur = () => { this.xPhysicallyDown = false; this.physicallyDown.clear(); this.attackQueued = false;
       // popup 內按住 X 失焦：KeyManager 失焦送 keyUp（1_77.ls），比照 keyup-X
       // 把 transformKey 轉 pendingDeactivate，關窗 accept 不誤 forceActivate
       if (this.popupAlien && this.popupTransformKey) {
@@ -1111,10 +1132,11 @@ export class GameScene extends Phaser.Scene {
     this.game.events.on(Phaser.Core.Events.BLUR, onBlur);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN,
       () => this.game.events.off(Phaser.Core.Events.BLUR, onBlur));
+    kb.on('keyup', (e: KeyboardEvent) => this.physicallyDown.delete(e.code));
     // KeyManager 0->1 才送 keyDown（1_77.ls）：長按不重送，彈窗 toggle/輪盤
     // 手動切換不被 OS 連發速率翻轉；IME 組字同理忽略
     const dirKey = (dir: -1 | 1) => (e: KeyboardEvent) => {
-      if (!e.repeat && !e.isComposing) this.onLeftRight(dir);
+      if (this.freshPress(e)) this.onLeftRight(dir);
     };
     kb.on('keydown-LEFT', dirKey(-1));
     kb.on('keydown-A', dirKey(-1));
@@ -1123,13 +1145,13 @@ export class GameScene extends Phaser.Scene {
     // 彈窗 moveSelection（1_114.ls）：UP/DOWN 同 LEFT 語意（ACCEPT->CANCEL、
     // CANCEL->ACCEPT）；非彈窗時方向鍵由 update 輪詢移動，不在此處理
     kb.on('keydown-UP', (e: KeyboardEvent) => {
-      if (!e.repeat && !e.isComposing && this.popupAlien) this.onLeftRight(-1);
+      if (this.freshPress(e) && this.popupAlien) this.onLeftRight(-1);
     });
     kb.on('keydown-DOWN', (e: KeyboardEvent) => {
-      if (!e.repeat && !e.isComposing && this.popupAlien) this.onLeftRight(-1);
+      if (this.freshPress(e) && this.popupAlien) this.onLeftRight(-1);
     });
     kb.on('keydown-SPACE', (event: KeyboardEvent) => {
-      if (event.repeat || event.isComposing) return; // 連發由 update 輪詢（1_76/1_89.ls）
+      if (!this.freshPress(event)) return; // 連發由 update 輪詢（1_76/1_89.ls）；失焦 repeat 恢復第134輪
       if (this.screenWait) {
         // SCREEN_LOAD_*/WIN：WAIT 狀態才可 Space（1_97/1_299/1_100.ls keyMgr_keyDown）
         if (this.screenReady) this.advanceScreen();
@@ -1142,16 +1164,16 @@ export class GameScene extends Phaser.Scene {
       this.attackQueued = true; // 不在事件時刻直達，update 輪詢點啟動（1_89.ls controller 位置）
     });
     kb.on('keydown-ESC', (e: KeyboardEvent) => {
-      if (!e.repeat && !e.isComposing && this.popupAlien && this.popupInfoReady) this.confirmPopup(false); // repeat 不取消（第133輪，同 Space/Enter） // Esc = button_Cancel（1_114.ls）
+      if (this.freshPress(e) && this.popupAlien && this.popupInfoReady) this.confirmPopup(false); // repeat 不取消（第133輪）；失焦恢復第134輪 // Esc = button_Cancel（1_114.ls）
     });
     kb.on('keydown-ENTER', (e: KeyboardEvent) => {
       // 用戶 2026-12-21 新增：Enter 與 Space 同為 popup 確認（原版只有 Space）
-      if (!e.repeat && !e.isComposing && this.popupAlien && this.popupInfoReady) this.confirmPopup();
+      if (this.freshPress(e) && this.popupAlien && this.popupInfoReady) this.confirmPopup();
     });
     // 音效開關按鈕（button_sound_on/off，1_44.ls mouseDown -> game.toggleMusic）：
     // 按鈕圖未匯出（見缺檔清單），先以右上角點擊區接同一 toggleMusic 邏輯。
     // 不用 M 鍵：原版 M 是 MAPxx 密技組合鍵的一部分（1_158.ls），且原版開關為滑鼠按鈕。
-    kb.on('keydown', (e: KeyboardEvent) => this.checkCombos(e));
+    kb.on('keydown', (e: KeyboardEvent) => { if (this.freshPress(e)) this.checkCombos(e); });
     this.input.on('pointerdown', (ptr: Phaser.Input.Pointer) => {
       // Director mouseDown 只認左鍵（1_44.ls）；載入/WIN 畫面 Game/HUD 已銷毀、
       // 無按鈕可按（1_158.ls），screenWait 期間不觸發
@@ -1723,7 +1745,7 @@ export class GameScene extends Phaser.Scene {
       // 同 afterFrames 中央 backdate：markerUpdate 碰撞步開彈窗的
       // anim_in/STATE_INFO 排程不晚 stepLag 主幀；i<lag 的幀 due 落入
       // 過去，下個 drain 步依 order 依序執行、末幀正確（第127輪）
-      due: this.mainFrame - this.stepLag + frames, domain: 'main',
+      due: this.mainFrame - this.stepLag - this.fxDrainLag + frames, domain: 'main', // fx drain 回呼同減（第134輪，兩 lag 互斥不雙減）
       seq: exempt ? -1 : this.stateSeq, order: this.queueOrder++, fn,
     });
   }
@@ -2375,7 +2397,7 @@ export class GameScene extends Phaser.Scene {
     if (this.cache.audio.exists(key)) { audioMgr(this).playSound(key, vol, pri); return; }
     this.ensureBgmTrack(key);
     this.pendingSfx = this.pendingSfx.filter((e) => e.key !== key);
-    this.pendingSfx.push({ key, vol, pri, expireMain: this.mainFrame - this.stepLag + expireSteps }); // backdate 第133輪
+    this.pendingSfx.push({ key, vol, pri, expireMain: this.mainFrame - this.stepLag - this.fxDrainLag + expireSteps }); // backdate 第133/134輪
   }
 
   /** music_intro 起播（載入/WIN 畫面）：缺檔記 pending 並背景重載，
@@ -3220,7 +3242,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private checkCombos(e: KeyboardEvent): void {
-    if (e.repeat || e.isComposing || this.screenWait) return;
+    if (this.screenWait) return; // repeat/IME 已由 freshPress 過濾（第134輪）
     // 非 PLAY 按 X 連密技 checkKey 都跳過、組合進度保留（1_158.ls:1662-1664）
     if (e.code === 'KeyX' && this.changeLevelPhase) return;
     // KeyManager 只輪詢字母/數字/Space/Esc/方向鍵（1_77.ls:59）：polled 鍵一律
@@ -3826,12 +3848,12 @@ export class GameScene extends Phaser.Scene {
   }
 
   /** setAction(HIT/DEAD) 啟動（1_69.ls）：死亡音效/序列/排程以啟動幀為基準 */
-  private startPlayerHit(startFrame = this.gameFrame): boolean {
+  private startPlayerHit(startFrame = this.logicalFrame()): boolean { // 預設邏輯幀（第134輪：碰撞步 stepLag>0 整組排程不晚）
     if (this.player.hp <= 0) {
       // 外星人 dead reset 先 setState(STATE_TIME_UP) 播 hero_sel，再 b10_death
       //（1_122.ls:35-36）；age13 影子縮小為 CHAR_SIZE[BEN]*2
       if (this.player.form) {
-        this.transform.forceTimeUpOnDeath();
+        this.transform.forceTimeUpOnDeath(startFrame);
         this.afterFrames(12, () => { this.transform.shadowFormId = 'ben'; }, startFrame);
       }
       // 死亡動作 reset：b10_death vol80（各 char dead action，如 1_48/1_122.ls）
@@ -4082,6 +4104,7 @@ export class GameScene extends Phaser.Scene {
       if (this.cache.audio.exists('b10_miss_window')) {
         audioMgr(this).playSound('b10_miss_window', (0.8) * 100, PRI.LOW);
       } else {
+        this.ensureBgmTrack('b10_miss_window'); // 缺檔主動重載（第134輪，原只登記 pending 不 ensure、冷卻期必遺失）
         this.pendingBannerSfx = { key: 'b10_miss_window', vol: (0.8) * 100,
           expireFrame: this.logicalFrame() + (name === 'go' ? 35 : durFrames) }; // backdate 第127輪
       }
@@ -4215,6 +4238,7 @@ export class GameScene extends Phaser.Scene {
       if (this.cache.audio.exists('b10_big_success')) {
         audioMgr(this).playSound('b10_big_success', (0.8) * 100, PRI.LOW);
       } else {
+        this.ensureBgmTrack('b10_big_success'); // 同上（第134輪）
         this.pendingBannerSfx = { key: 'b10_big_success', vol: (0.8) * 100,
           expireFrame: this.logicalFrame() + 35 }; // 同上（countdown 主步 stepLag=0 不變）
       }
@@ -4951,7 +4975,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
-    this.stepLag = 0; // 防呆：fxAfter 中央減 lag 的不變量（第125輪）
+    this.stepLag = 0; this.fxDrainLag = 0; // 防呆：fxAfter 中央減 lag 的不變量（第125/134輪）
     // 多分頁外部清檔/他分頁推進即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
     // 載入期間不碰複本，pending 保留、回大廳自動生效；期間 saveGame
     // 已由 SaveManager delta 模式保護）。同 stage 不 buildTerminals/loadMap，
@@ -5031,7 +5055,7 @@ export class GameScene extends Phaser.Scene {
           audioMgr(this).playSound(this.pendingBannerSfx.key,
             this.pendingBannerSfx.vol, PRI.LOW);
           this.pendingBannerSfx = null;
-        }
+        } else this.ensureBgmTrack(this.pendingBannerSfx.key); // 冷卻屆滿後 expire 前重試（第134輪）
       }
       // 一次性長音效遲到補播（第132輪）：cache 到達且未過期才補
       if (this.pendingSfx.length) {

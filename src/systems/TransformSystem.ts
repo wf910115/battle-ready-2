@@ -133,6 +133,9 @@ export class TransformSystem {
   /** 變回小班前檢查（transformPlayer 1_158.ls）：地面非 #normal 時回傳 true，
    *  由 GameScene 處理死亡（health=0 + ACTION_DEAD），變回取消 */
   onIllegalUntransform: (() => boolean) | null = null;
+  /** 一次性長音效缺檔 pending 補播（第134輪）：GameScene 接 playOneShotSfx，
+   * 複用 pendingSfx backdate/換關清除/dedup；短音/重複音不補播防錯拍 */
+  onOneShotSfx: ((key: string, vol: number, pri: number, expireSteps: number) => void) | null = null;
   private crouchPos: { x: number; y: number } | null = null; // Ben_Transform initPos（X 按住期間抖動基準）
   private ray: Phaser.GameObjects.Image | null = null;
   private bgFrame = -1; // anim_transform_bg 目前幀（30fps 推進、每幀 flipX）
@@ -694,6 +697,17 @@ export class TransformSystem {
     // untransformation 為 HIGH（1_158.ls），其餘 LOW（1_147.ls）
     const pri = ['b10_timertick', 'b10_lose', 'b10_transformation', 'b10_untransformation']
       .includes(key) ? PRI.HIGH : PRI.LOW;
+    // 長音缺檔登記 pending 補播（expire 對齊變身30f/變回20f/hero_sel窗）；
+    // cache 有檔或短音照常直播（聲道全滿照原版丟棄）
+    const longExpire: Record<string, number> = {
+      b10_transformation: 30, b10_untransformation: 20,
+      b10_lose: 45, b10_omin_hero_sel: 30,
+    };
+    if (longExpire[key] && this.onOneShotSfx
+      && !this.scene.cache.audio.exists(key)) {
+      this.onOneShotSfx(key, 80, pri, longExpire[key]);
+      return;
+    }
     audioMgr(this.scene).playSound(key, 80, pri);
   }
 
@@ -800,10 +814,13 @@ export class TransformSystem {
   }
 
   /** 外星人 dead action reset：omnitrix.setState(STATE_TIME_UP)（如 1_122.ls） */
-  forceTimeUpOnDeath(): void {
+  forceTimeUpOnDeath(atFrame = this.getGameFrame()): void {
     if (!this.currentForm) return;
     this.energyLeft = 0;
-    this.setState(OmnitrixState.STATE_TIME_UP);
+    // 錨死亡啟動幀（第134輪）：批次補步/pending 逾期時原錨批次末，
+    // age22 DEACTIVATE 跟著晚、與死亡 age45 脫鉤；updateStateMachine
+    // 逐 age 補步自動補齊、無逐 age 副作用不重播音效
+    this.setState(OmnitrixState.STATE_TIME_UP, atFrame);
   }
 
   /** 變回小班（手動 X / 時間到）：紅錶面 TIME_UP 22 幀 -> DEACTIVATE 收合 */

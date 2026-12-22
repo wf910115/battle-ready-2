@@ -48,6 +48,14 @@ export class MenuScene extends Phaser.Scene {
   private introFlashErrCleanup: (() => void) | null = null;
   private introFlashShownGen = -1; // 本世代 INTRO 動畫已顯示（onLate/recheck 互斥，防雙播疊加）
   private introMusicWanted = false; // music_intro 缺檔待補播（Boot stall 丟棄/遲到）
+  // 事件型按鍵失焦 repeat 恢復（第134輪，同 GameScene freshPress）
+  private physicallyDown = new Set<string>();
+  private freshPress(e: KeyboardEvent): boolean {
+    if (e.isComposing) return false;
+    const was = this.physicallyDown.has(e.code);
+    this.physicallyDown.add(e.code);
+    return !e.repeat || !was;
+  }
   private introMusicLoadAt = 0; private introMusicFailedAt = 0;
   // gui 靜圖遲到補建登記（Boot stall drain 背景 re-queue、停留本頁期間
   // 抵達）：gen 世代守衛、depth 捕捉保 z-order（物件原全 depth0 靠插入序，
@@ -107,7 +115,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   create(): void {
-    this.mainFrame = 0; this.frameQueue = []; this.mainTickers.clear(); this.audioClock = 0; this.pageGen = 0; this.introFlashShownGen = -1; this.introMusicWanted = false;
+    this.mainFrame = 0; this.frameQueue = []; this.mainTickers.clear(); this.audioClock = 0; this.pageGen = 0; this.introFlashShownGen = -1; this.introMusicWanted = false; this.physicallyDown.clear();
     // 離場 LoaderPlugin shutdown 清 listener，舊 attempt 回呼永不觸發、
     // LoadAt 不清會擋重試最長 25 秒；清值+cleanup（failedAt 冷卻保留
     // 防反覆進出連打；舊回呼以時間戳 token 守衛不 clobber 新 attempt）
@@ -138,10 +146,16 @@ export class MenuScene extends Phaser.Scene {
     this.textures.on('addtexture', evictGameOnly);
     this.events.once('shutdown', () => this.textures.off('addtexture', evictGameOnly));
     this.input.keyboard!.on('keydown', (e: KeyboardEvent) => {
-      if (e.repeat || e.isComposing) return; // KeyManager 長按不重送；IME 組字不驅動遊戲
+      if (!this.freshPress(e)) return; // KeyManager 長按不重送；失焦 repeat 恢復第134輪
       this.checkTitleCombos(e);
       this.onKey(e.code);
     });
+    this.input.keyboard!.on('keyup', (e: KeyboardEvent) =>
+      this.physicallyDown.delete(e.code));
+    const onBlur = () => this.physicallyDown.clear();
+    this.game.events.on(Phaser.Core.Events.BLUR, onBlur);
+    this.events.once('shutdown', () =>
+      this.game.events.off(Phaser.Core.Events.BLUR, onBlur));
     drainBootPending(this); // Boot stall 丟棄素材背景 re-queue（正常恆空）
     // 750 主幀週期 recheck 直到清空（比照 Game）：第108輪 inflight/
     // queue 給 25 秒寬限後，Menu 只 drain 一次會跳過寬限中檔案、原
@@ -753,7 +767,7 @@ export class MenuScene extends Phaser.Scene {
    * Shift+V 切換版本顯示（sprite(4)，score loc (495,381)，僅標題畫面）。
    */
   private checkTitleCombos(e: KeyboardEvent): void {
-    if (this.page !== 'title' || e.repeat) return;
+    if (this.page !== 'title') return; // repeat 已由 freshPress 過濾（第134輪）
     if (e.code === 'KeyV' && e.shiftKey) {
       // toggleVersionDisplay（1_99.ls）；原版切換後仍照查 combo，不 return
       this.versionShown = !this.versionShown;
