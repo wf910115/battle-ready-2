@@ -95,14 +95,30 @@ function resumeSounds(): void {
   if (!ctx || ctx.state === 'running') game.sound.resumeAll();
   else resumeAudioContext();
 }
+// 回前景喚醒：wake() 會立即 tick 一幀且不重置 lastTime，該幀 rawDelta
+// 等於整段背景時間，loop.time 一次跳進（場景 clock/tween 時間軸全跳）、
+// delta 平滑歷史被污染，回來後數秒步進節奏不穩（用戶 2026-12-22 回報
+// 切分頁回來卡頓）。先 resetDelta 把 lastTime/歷史歸位再 wake，首幀
+// delta≈0、之後照 30fps 平穩推進；已 running 時 wake 為 no-op、
+// resetDelta 亦無害（同 focus() 路徑）
+function wakeLoop(): void {
+  game.loop.resetDelta();
+  game.loop.wake();
+}
+// 音訊恢復延後一幀：回前景首幀同時要重畫（背景期間 GPU 紋理可能被
+// 系統回收、首幀重上傳），同步 resumeAll 建 source 與首幀渲染擠在
+// 同一幀放大卡頓；延後至下一幀 BGM 晚約 16ms 無感
+function resumeSoundsDeferred(): void {
+  requestAnimationFrame(() => { if (!document.hidden) resumeSounds(); });
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { game.loop.sleep(); game.sound.pauseAll(); }
   else {
-    game.loop.wake();
+    wakeLoop();
     // 行動裝置切 App 使 AudioContext 進 interrupted/suspended 後，
     // resumeAll 不會 resume context（pauseOnBlur=false 亦擋 onFocus
     // 恢復路徑），須主動 resume，否則 BGM 永久靜音
-    resumeSounds();
+    resumeSoundsDeferred();
   }
 });
 // 來電/Siri/音訊路由切換可使 context 進 interrupted 而頁面仍可見：
@@ -127,7 +143,7 @@ if (!document.hidden) resumeAudioContext();
 // bfcache 還原部分瀏覽器只送 pageshow 不送 visibilitychange，
 // loop.sleep/pauseAll 無喚醒會凍結+靜音；兩者皆冪等（第126輪）
 window.addEventListener('pageshow', (e) => {
-  if (e.persisted && !document.hidden) { game.loop.wake(); resumeSounds(); }
+  if (e.persisted && !document.hidden) { wakeLoop(); resumeSoundsDeferred(); }
 });
 // 以背景分頁開啟（Ctrl+點擊/還原工作階段）文件初始即 hidden、無
 // visibilitychange，loop 照常啟動以節流約 1 幀/秒推進；READY 在
