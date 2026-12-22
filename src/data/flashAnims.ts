@@ -54,7 +54,7 @@ export interface FlashFrameDriver {
 
 export function playFlashAnim(
   scene: Phaser.Scene, x: number, y: number, key: string, anim: FlashAnim,
-  opts: { loop?: boolean; loopFrom?: number; freezeBubble?: { frame: number; at: number; textureKey?: string }; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
+  opts: { loop?: boolean; loopFrom?: number; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
     anchorNextFrame?: boolean; // 事件/addtexture 在 update 外建立：首幀已呈現，錨定下一主幀起算（第148輪）
     origin?: [number, number]; displaySize?: [number, number];
     driver: FlashFrameDriver },
@@ -92,18 +92,6 @@ export function playFlashAnim(
   // 用戶回報彈窗對話第一輪完整、第二輪只講兩行就重頭；絕對錨定
   // 下 step 同幀被呼叫幾次結果都相同（冪等），loop 每輪恆為
   // frames.length 主幀，不受驅動重複註冊影響
-  // 中間文字框停住覆蓋層（彈窗三部分：左小玟/中文字/右英雄；
-  // 文字跑完後覆蓋完整幀裁切，左右在下層照常 loop）
-  let freezeOver: Phaser.GameObjects.Image | null = null;
-  if (opts.freezeBubble?.textureKey && scene.textures.exists(opts.freezeBubble.textureKey)) {
-    // 中間框中心：全幀左緣 x-247，框左緣 +145、寬 190 → 中心 x-7；
-    // 上緣 y-110+25、高 175 → 中心 y+2.5。覆蓋圖為預裁切 PNG，不用 setCrop
-    freezeOver = scene.add.image(x - 7, y + 2.5, opts.freezeBubble.textureKey)
-      .setOrigin(0.5, 0.5).setVisible(false);
-    if (opts.depth !== undefined) freezeOver.setDepth(opts.depth + 1);
-    if (opts.scrollFactor0) freezeOver.setScrollFactor(0);
-    img.once('destroy', () => freezeOver?.destroy());
-  }
   const start = () => {
     if (img.getData('flashStarted')) return; // 防重複註冊 ticker 雙驅動
     img.setData('flashStarted', true);
@@ -131,7 +119,6 @@ export function playFlashAnim(
       // 圖集幀索引溢出保險（seq 與圖集格數不一致時 Phaser 退回首幀
       // 閃爍）：不存在的幀停在上一幀定格，不崩潰（安全 fallback）
       if (scene.textures.get(key).has(String(frames[i]))) img.setFrame(frames[i]);
-      if (freezeOver && opts.freezeBubble) freezeOver.setVisible(elapsed >= opts.freezeBubble.at);
     };
     stop = opts.driver.onTick(step);
     img.setData('flashStop', stop); // 同 key 新實例建立時立即停舊 ticker
@@ -143,13 +130,3 @@ export function playFlashAnim(
   return img;
 }
 
-/** 彈窗中間文字對話框跑完一輪停住（2026-12-23 用戶要求防 loop 出問題）：
- * frame=文字完整幀、at=seq 中文字首次完整的位置（主幀數）；
- * 左右小玟/英雄動畫照常 loop，中間框以完整幀裁切覆蓋停住 */
-export const POPUP_TEXT_FREEZE: Record<string, { frame: number; at: number }> = {
-  diamondhead: { frame: 61, at: 147 }, fourarms: { frame: 53, at: 137 },
-  ghostfreak: { frame: 65, at: 162 }, greymatter: { frame: 61, at: 132 },
-  heatblast: { frame: 65, at: 162 }, ripjaw: { frame: 52, at: 132 },
-  stinkfly: { frame: 66, at: 158 }, upgrade: { frame: 55, at: 132 },
-  wildmutt: { frame: 65, at: 162 }, xlr8: { frame: 70, at: 162 },
-};
