@@ -73,6 +73,7 @@ interface BootPendingFile {
   type: string; key: string; url: string; config?: unknown;
   queuedAt: number; failedAt: number;
   file?: Phaser.Loader.File; // 本 attempt queue 的 File 物件（loaderror 身分判定）
+  borrowedFile?: Phaser.Loader.File; // ensure 並行檔（preExisting）身分，僅判死不誤標 failedAt（第143輪）
   queuedScene?: Phaser.Scene; // queue 該 attempt 的場景（跨場景 shutdown 判定，第125輪）
 }
 export const bootPending: BootPendingFile[] = [];
@@ -230,7 +231,25 @@ export function drainBootPending(scene: Phaser.Scene): void {
       // 停 12 只剩 HTTP 錯誤或 loader 已 shutdown）、LOADING 且
       // xhrLoader.onload 已清（網路錯誤）皆判死立即接管，不擋滿
       // 25 秒；仍在目前 loader 排隊/下載/解碼者寬限跳過不誤接管
-      if (!f.file) continue; // ensure 並行接管中（preExisting），等 recheck
+      if (!f.file) {
+        // ensure 並行接管中（preExisting）：借用檔身分判死（第143輪，
+        // 第141/142輪同型漏網）——原無條件跳過擋滿 25 秒，借用檔
+        // 離場解碼失敗（state 16、listener 已被 shutdown 清）時
+        // bootPending 不接管。判死落入下方立即 re-queue、不寫
+        // failedAt 冷卻（失敗歸 ensure 類冷卻管）；活著才跳過
+        const b = f.borrowedFile;
+        if (!b) continue;
+        const bs = b.state;
+        if (bs === 14) continue; // PROCESSING 解碼中
+        if (bs === 10 && queuedLoaderFile(scene.load, f.type, f.key) === b) continue;
+        if (bs === 11 && b.xhrLoader?.onload && f.queuedScene === scene) continue;
+        if (bs === 11) { // 同 own file 判死：殺舊 XHR+中和 handler
+          b.resetXHR();
+          try { b.xhrLoader?.abort(); } catch { /* 已完成 */ }
+          neutralizeLoaderFileData(b);
+        }
+        f.borrowedFile = undefined; f.queuedAt = 0;
+      } else {
       const st = f.file.state;
       if (st === 12 || st === 13 || st === 16) { // LOADED停滯/FAILED/ERRORED：補寫冷卻不重打
         f.failedAt = now; f.queuedAt = 0; f.file = undefined; f.queuedScene = undefined;
@@ -251,6 +270,7 @@ export function drainBootPending(scene: Phaser.Scene): void {
       }
       // FILE_PENDING(10)/無 file：已死（或 ensure 並行者由下方 preExisting
       // 身分判定接管），落入立即 re-queue
+      }
     }
     // 同 key 已被 ensure 排入且已進 queue 階段（下載完處理中）時，
     // Phaser keyExists 靜默丟棄 drain 新檔、queuedLoaderFile 找到的是
@@ -282,6 +302,9 @@ export function drainBootPending(scene: Phaser.Scene): void {
     // 不誤標，靠 queuedAt 25 秒 recheck（ensure 成功 prune、失敗接管）；
     // preExisting 在 list/inflight 者已被 evict、新檔必為不同物件
     f.file = q && q !== preExisting ? q : undefined;
+    // q===preExisting 存借用檔身分供下次 drain 判死（第143輪）；
+    // 登記到自有檔時清除
+    f.borrowedFile = q && q === preExisting ? preExisting : undefined;
     f.queuedScene = scene;
     f.queuedAt = now;
     queued = true;

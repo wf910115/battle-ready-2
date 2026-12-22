@@ -5049,7 +5049,14 @@ export class GameScene extends Phaser.Scene {
     // player action 步數：與 updateState 呼叫條件同凍結（popup/CHANGE_LEVEL/
     // 載入畫面不推進；CHANGE_LEVEL 期間 gameFrame 照跑但 player 不計）
     let playerSteps = 0;
-    while (this.frameClock >= 1000 / 30) {
+    // 彈窗期間每 render 最多 1 主步（第143輪）：批次補步（delta
+    // 67-100ms cap3）中間步的 frame 永不上畫面，四手霸王句尾
+    // equals 只在 seq 最後 2 幀、跨 loop 邊界批次會整段跳過
+    // 從未畫出（第142輪開窗取樣異常成因）。彈窗期 gameFrame
+    // 本就凍結，main 域全體一致慢放不跳繪製；關窗回呼在 drain
+    // 內使 popupAlien 變 null 後同批後續步恢復正常補步
+    while (this.frameClock >= 1000 / 30
+      && !(this.popupAlien && mainSteps >= 1)) {
       this.frameClock -= 1000 / 30;
       // 逐步重算凍結：排空回呼改旗標（關 popup 進 CHANGE_LEVEL、
       // CHANGE_LEVEL 15f 開載入畫面）須影響同批後續步
@@ -5121,6 +5128,8 @@ export class GameScene extends Phaser.Scene {
       // （countdown lockInput 同幀接續上鎖，不留可輸入空檔）
       this.drainFrameQueue(!frameFrozen);
     }
+    // 彈窗慢放丟棄多餘整步、保留餘數相位（第143輪，見上）
+    if (this.popupAlien) this.frameClock %= 1000 / 30;
     // skillCd 以 player 步數扣減（wheelHeld 期間 player 影格凍結，同步不扣）；
     // 在 useSkill 輪詢前扣，總長=攻擊幀數+1（原版連發間隔，1_89/1_158.ls）
     if (!this.transform.wheelHeld) {
