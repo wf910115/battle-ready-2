@@ -52,7 +52,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   /** 序列邏輯啟動幀 S（原版 actionStartAt，1_69.ls）：批次中段/末段
    * 啟動時守衛推進量 = min(steps-1, E-S)，不多推進 1-2 幀 */
   private seqStartFrame = 0;
-  private seqOnHitFrame: (() => void) | null = null;
+  private seqOnHitFrame: ((overdue: number) => void) | null = null; // overdue=批次補步判定幀逾期（第129輪）
   private seqOnComplete: (() => void) | null = null;
   private moving = false;
   /** moveBy 回呼（GameScene 注入 collideWithGrid 夾牆，1_70.ls） */
@@ -222,7 +222,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
 
   playAction(
     state: ActionState,
-    opts?: { onHitFrame?: () => void; onComplete?: () => void; startFrame?: number },
+    opts?: { onHitFrame?: (overdue: number) => void; onComplete?: () => void; startFrame?: number },
   ): number {
     let seq = getCharacterProfile(this.profileIdOverride ?? this.charId).sequences[state];
     // stinkfly Ready reset（1_186.ls）：地面 #normal 用 stinkfly_stand，
@@ -280,7 +280,7 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
     this.seqOnHitFrame = opts?.onHitFrame ?? null;
     this.seqOnComplete = opts?.onComplete ?? null;
     this.setFrameTexture(this.seqFrames[0]);
-    if (seq.hitFrame === 0) this.seqOnHitFrame?.();
+    if (seq.hitFrame === 0) this.seqOnHitFrame?.(0);
     return this.seqFrames.length * (seq.frameMs ?? 66);
   }
 
@@ -467,7 +467,14 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
           }
         }
         this.setFrameTexture(this.seqFrames[this.seqIndex]);
-        if (this.seq.hitFrame === this.seqIndex) this.seqOnHitFrame?.();
+        if (this.seq.hitFrame === this.seqIndex) {
+          // 批次補步一次推進跨過判定幀：回呼在批次末、邏輯判定幀已過，
+          // 逾期量傳呼叫端錨定敵人 hit 排程（第129輪）；無批次時為 0
+          const expected = this.seqStartFrame
+            + this.seqIndex * (frameMs * 30 / 1000);
+          this.seqOnHitFrame?.(Math.min(2,
+            Math.max(0, Math.round(this.getGameFrame() - expected))));
+        }
       }
     }
     if (this.busyTimer > 0) {

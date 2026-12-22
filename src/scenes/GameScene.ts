@@ -1529,7 +1529,7 @@ export class GameScene extends Phaser.Scene {
     if (!this.playerTouched(bx, by, 10)) return false;
     // STATE_SPAWN 23 幀不可撿（1_256.ls），以 fxFrame 計不用 time.now
     if (obj.getData('launch')
-      && this.fxFrame - ((obj.getData('pickupFx0') as number) ?? 0) < 23) return false;
+      && this.logicalFxFrame() - ((obj.getData('pickupFx0') as number) ?? 0) < 23) return false; // 讀取端 logical（第129輪）：碰撞步 fxFrame 為批次末、age 高估 stepLag 早放行；寫入端 pickupFx0 由 fxAfter drain 觸發 stepLag=0 已精確、不 backdate
     if (this.transform?.busy) return false;
     const act = this.player.actionState;
     return act === null || act === 'idle' || act === 'run' || act === 'attack';
@@ -2969,7 +2969,7 @@ export class GameScene extends Phaser.Scene {
    * 30/69/131/93/-9/23/73/30/69，41/47/50/52/54 伴 b10_explosion3 vol40）；
    * age61~69 blend 90->10 淡出；age70 kill + game.bossDead()（-> WIN_GAME）。
    */
-  private bossDeathSequence(e: Enemy): void {
+  private bossDeathSequence(e: Enemy, overdue = 0): void { // overdue=pending 逾期消費錨定（第129輪，fx 域、cap2）
     // 批次補步 backdate 由 fxAfter 中央減 stepLag（第125輪），
     // 死亡影格/爆炸/淡出/age70 不晚邏輯幀 1-2 幀
     e.aiDead = true;
@@ -2982,14 +2982,14 @@ export class GameScene extends Phaser.Scene {
     // 影格一幀、整段幀序晚 1 幀（index68 未渲染即 destroy）
     this.applyEnemyFrame(e, 'dead');
     for (let i = 1; i <= 68; i++) { // index1~68 對應 age2~69
-      this.fxAfter(i, () => { if (e.active && seq === this.stateSeq) this.applyEnemyFrame(e, 'dead'); });
+      this.fxAfter(i - overdue, () => { if (e.active && seq === this.stateSeq) this.applyEnemyFrame(e, 'dead'); });
     }
     e.setVelocity(0, 0);
     (e.body as Phaser.Physics.Arcade.Body).enable = false;
     const dir = e.flipX ? -1 : 1;
     const { x, y } = e;
     e.setTintFill(0x000000); // age1 foreColor=0
-    this.fxAfter(1, () => { if (e.active) e.clearTint(); }); // age2 foreColor=255
+    this.fxAfter(1 - overdue, () => { if (e.active) e.clearTint(); }); // age2 foreColor=255
     const booms: [number, number, number, boolean][] = [
       // [age, xOffset*Dir, posZ, explosion3 vol40]
       [41, -19, 30, true], [45, 45, 69, false], [47, 5, 131, true],
@@ -2997,7 +2997,7 @@ export class GameScene extends Phaser.Scene {
       [52, -24, 73, true], [53, -58, 30, false], [54, 13, 69, true],
     ];
     booms.forEach(([age, ox, posZ, sfx]) => {
-      this.fxAfter(age - 1, () => { // age N 距 age1 為 N-1 幀
+      this.fxAfter(age - 1 - overdue, () => { // age N 距 age1 為 N-1 幀
         if (seq !== this.stateSeq) return; // 已換關/結算：勿在新場景爆
         this.playExplosion('bigRobot', x + ox * dir, y, posZ, dir < 0);
         if (sfx && this.cache.audio.exists('b10_explosion3')) {
@@ -3006,11 +3006,11 @@ export class GameScene extends Phaser.Scene {
       });
     });
     for (let age = 61; age <= 69; age++) {
-      this.fxAfter(age - 1, () => {
+      this.fxAfter(age - 1 - overdue, () => {
         if (e.active && seq === this.stateSeq) e.setAlpha((100 - (age - 60) * 10) / 100); // blend 90..10
       });
     }
-    this.fxAfter(69, () => { // dead age70
+    this.fxAfter(69 - overdue, () => { // dead age70
       if (seq !== this.stateSeq) {
         // WINNER retrigger 已先結算（stateSeq 遞增）：勿誤觸
         // onBossDefeated，但屍體仍須銷毀，否則以當下 alpha（含
@@ -3503,7 +3503,7 @@ export class GameScene extends Phaser.Scene {
     const range = profile.sequences.attack?.meleeRange ?? 80;
     this.skillCd = 9 * 1000 / 30; // 攻擊序列8幀+1（controller 先於 player，1_89/1_158.ls）
     const dur = this.player.playAction('attack', {
-      onHitFrame: () => {
+      onHitFrame: (overdue) => { // 批次補步判定幀逾期錨定（第129輪）
         // class_Effect_BenAttackSwipe（1_354.ls）：pos=owner.pos、posZ0、
         // ben_swipe x3 alpha 0.8/0.4/0.4；origin 用戶 2026-12-21 定案
         // [7/46,54/17]（EFFECT_REG，取代原版 reg(-1,42)，勿改回）；缺圖 meleeSwipe 占位
@@ -3526,7 +3526,7 @@ export class GameScene extends Phaser.Scene {
           const attackable = !this.bossInvulnerable(e); // isAttackable（1_69/1_139.ls）
           if (e.active && !e.aiDead && !e.getData('pendingSpawn') && attackable && check(e.x, e.y, e.charSize)) {
             hit = true;
-            this.damageEnemy(e, 15, undefined, 0); // 同上，同幀啟動
+            this.damageEnemy(e, 15, undefined, 0, overdue); // 同上，同幀啟動
           }
         });
         [...this.barrels.getChildren()].forEach((obj) => {
@@ -3621,7 +3621,7 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private damageEnemy(e: Enemy, dmg: number, srcX?: number, delay = 1): void {
+  private damageEnemy(e: Enemy, dmg: number, srcX?: number, delay = 1, overdue = 0): void {
     if (e.aiDead || e.getData('pendingSpawn')) return; // 生成幀不碰撞（1_158.ls）
     // class_Character.takeDamage（1_69.ls）：amt<=0 直接 return 0，不面向、不扣血、
     // 不 queue HIT（小奇兵小隻 damage=0 攻擊 1_294.ls 因此完全無受擊反應）。
@@ -3646,14 +3646,15 @@ export class GameScene extends Phaser.Scene {
       if (act === 'dead' && pending === 'dead') return;
       e.setData('pendingAction', act);
       e.setData('pendingDue', this.gameFrame + delay - this.stepLag); // 批次補步 backdate（第125輪）
+      e.setData('pendingFxDue', this.logicalFxFrame() + delay); // fx 域 due 供逾期錨定（第129輪）：輪盤期 fx 凍結、overdue≈0 不誤跳
       return;
     }
-    this.startEnemyHit(e);
+    this.startEnemyHit(e, overdue);
   }
 
   /** setAction(HIT/DEAD) 啟動（1_69.ls:117-137）：tint/後退/busy/得分/
    * 死亡排程皆以啟動幀為基準 */
-  private startEnemyHit(e: Enemy): void {
+  private startEnemyHit(e: Enemy, overdue = 0): void {
     // angry 擲骰不在此（每次受擊都擲是錯的）：原版 updateWait 以 hit latch
     // 每段 HIT 只擲一次（1_387.ls:94-104），見下方進入 hit 狀態處
     if (e.hp <= 0) {
@@ -3663,24 +3664,25 @@ export class GameScene extends Phaser.Scene {
       // （能量球只來自地圖 TILE_PICKUP_ENERGY 與可破壞物 launch）。
       this.score += wasBoss ? 1000000 : 1000;
       if (wasBoss) {
-        this.bossDeathSequence(e);
+        this.bossDeathSequence(e, overdue);
         return;
       }
       // 死亡動作：minion age10 bot_electriczap vol50、30f 結束；
       // bugbot/nosebot age13 explosion1 vol80、15f；largebugbot/mechbot/flying age13 explosion4 vol80、15f
       e.aiDead = true;
+      e.animAction = 'dead'; e.animAge = overdue; // 影格 age 與排程同步錨定（第129輪）
       e.setAlpha(1); // PHASE 格死亡 paint 跳過 aiDead，alpha 0.3 殘留整個死亡序列
       e.setData('deadFrame', this.logicalFrame()); // backdate 第127輪（目前無讀取者，一致性）
       e.setVelocity(0, 0);
       (e.body as Phaser.Physics.Arcade.Body).enable = false;
       // 死亡動作 age1 foreColor=0 黑剪影、age2=255（1_58/1_206/1_211 等）
       e.setTintFill(0x000000);
-      this.fxAfter(1, () => { if (e.active) e.clearTint(); });
+      this.fxAfter(1 - overdue, () => { if (e.active) e.clearTint(); });
       const kind = e.getData('kind') as string;
       const isMinion = kind === 'minion1' || kind === 'minion2';
       const sfx = isMinion ? 'bot_electriczap'
         : kind === 'bugbot' || kind === 'nosebot' ? 'b10_explosion1' : 'b10_explosion4';
-      this.fxAfter((isMinion ? 10 : 13) - 1, () => { // age N 距 age1 為 N-1 幀
+      this.fxAfter((isMinion ? 10 : 13) - 1 - overdue, () => { // age N 距 age1 為 N-1 幀
         if (e.active && this.cache.audio.exists(sfx)) { // 換關後不補播（同爆炸特效守衛）
           audioMgr(this).playSound(sfx, (isMinion ? 0.5 : 0.8) * 100, PRI.LOW);
         }
@@ -3692,7 +3694,7 @@ export class GameScene extends Phaser.Scene {
           this.playExplosion(small ? 'smallRobot' : 'bigRobot', e.x, e.y, small ? 20 : 40, e.flipX);
         }
       });
-      this.fxAfter(isMinion ? 30 : 15, () => e.destroy());
+      this.fxAfter((isMinion ? 30 : 15) - overdue, () => e.destroy());
       return;
     }
     // Boss HIT 重入以 bossState 為準（latch 保證同段 HIT 只擲一次 angry、
@@ -3708,7 +3710,7 @@ export class GameScene extends Phaser.Scene {
       if (whirl) { whirl.destroy(); e.setData('whirl', undefined); }
       audioMgr(this).stopSound('boss_spin'); // action stop()（1_139.ls:31-36）
       e.bossState = 'hit';
-      e.bossAge = 0;
+      e.bossAge = overdue; // age 對齊 due（第129輪），angry latch age2 判定不延後
       e.setVelocity(0, 0);
       // angry 擲骰不在受擊當下：updateWait 晚約兩幀看到 HIT 才擲，
       // 血量含追加傷害（1_387.ls）；latch 每段 HIT 只擲一次
@@ -3720,11 +3722,12 @@ export class GameScene extends Phaser.Scene {
     // （waiting 嚴格大於 aiBusyUntil=+4 於第 5 幀釋放）；age1 foreColor=0
     e.aiWasHit = true;
     e.setData('animBusyAction', 'hit');
-    e.aiBusyUntil = this.fxFrame + 4 - this.stepLag;
+    if (!e.isBoss) { e.animAction = 'hit'; e.animAge = overdue; } // 影格同步（第129輪）
+    e.aiBusyUntil = this.fxFrame + 4 - this.stepLag - overdue;
     e.setTintFill(0x000000);
-    this.fxAfter(1, () => { if (e.active) e.clearTint(); });
+    this.fxAfter(1 - overdue, () => { if (e.active) e.clearTint(); });
     for (let i = 0; i < 4; i++) {
-      this.fxAfter(i, () => {
+      this.fxAfter(i - overdue, () => {
         // moveBy(-10*Dir) 用當下 Dir（hit 全系列）：hit 中反側再受擊只面向，
         // 剩餘後退步反向，不捕捉首次 dir
         if (e.active && !e.aiDead) this.moveByChar(e, -10 * (e.flipX ? -1 : 1), 0, this.enemyMask(e));
@@ -3878,7 +3881,13 @@ export class GameScene extends Phaser.Scene {
     if (!act || e.aiDead || !e.active) return;
     if (this.logicalFrame() < ((e.getData('pendingDue') as number) ?? 0)) return; // 讀取端 logical（第128輪）
     e.setData('pendingAction', null);
-    this.startEnemyHit(e);
+    // 逾期錨定（第129輪）：碰撞步登記、AI 步消費，批次補步消費步邏輯幀
+    // 可達 due+stepLag，原排程全錨消費步晚 overdue 幀且影格脫鉤；fx 域
+    // due 使輪盤凍結期 overdue≈0（game 域會誤跳 2 幀），cap2 保證不跳完
+    // 死亡序列（15/30f、Boss 70f 皆遠大於 2）
+    const overdue = Math.min(2, Math.max(0,
+      this.logicalFxFrame() - ((e.getData('pendingFxDue') as number) ?? this.logicalFxFrame())));
+    this.startEnemyHit(e, overdue);
   }
 
   private consumePlayerPending(force = false): void {

@@ -110,11 +110,26 @@ export function evictLoaderFile(
       if (f.type !== type || f.key !== key) continue;
       f.resetXHR(); // 先拆 onload/onerror，防 abort 後回呼 nextFile
       try { f.xhrLoader?.abort(); } catch { /* 已完成 */ }
+      // 中和遲到回呼（第128/129輪）：image handler 全 set 皆拆（queue
+      // 解碼遲到完成防重複 addToCache/filecomplete 誤清新 attempt；
+      // blob URL 先 revoke 防洩漏——onload=null 後 Phaser 的
+      // revokeObjectURL 永不執行）；HTML5AudioFile（無 WebAudio）
+      // data 為 Audio[]、無 xhrLoader，遲到 oncanplaythrough 同樣
+      // 會 nextFile 誤觸新 attempt，逐一拆 handler 並移除 src
+      const data = (f as unknown as { data?: unknown }).data;
+      if (Array.isArray(data)) {
+        for (const a of data as HTMLAudioElement[]) {
+          a.oncanplaythrough = null; a.onerror = null;
+          a.removeAttribute('src');
+        }
+      } else if (data && typeof data === 'object' && 'onload' in data) {
+        const img = data as HTMLImageElement;
+        if (img.src?.startsWith('blob:')) URL.revokeObjectURL(img.src);
+        img.onload = null; img.onerror = null;
+      }
       if (setName === 'queue') {
-        // 中和遲到解碼回呼，防舊檔遲到完成時 fileProcessComplete
-        // 重複 addToCache/filecomplete 誤清新 attempt 監聽
-        const data = (f as unknown as { data?: HTMLImageElement }).data;
-        if (data) { data.onload = null; data.onerror = null; }
+        // onProcessComplete noop 維持 queue-only：inflight 檔被塞回
+        // queue 會卡住 loader complete（第129輪稽核）
         const ff = f as unknown as Record<string, unknown>;
         ff.onProcessComplete = () => { /* evicted */ };
         ff.onProcessError = () => { /* evicted */ };

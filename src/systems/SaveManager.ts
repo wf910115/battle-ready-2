@@ -466,8 +466,10 @@ export function getSession(): SessionState {
     // clear 分支；原整包重載會吞掉未提交 delta，與其他 resync 路徑
     // 不一致。delta 為 0 時行為與整包重載相同）
     session = resyncSession(session.completed, session.points, 'clear', session.stage);
-  } else if (externalProgressPending) {
-    // 他分頁推進：磁碟現值+本複本未提交 delta，stage 取 max
+  } else if (externalProgressPending
+    || hasUnincorporatedProgress(session.completed, session.points, session.stage)) {
+    // 他分頁推進（storage 事件漏接時磁碟比對補查，第129輪；baseline
+    // 比對使本地未提交 delta 不誤觸）：磁碟現值+delta，stage 取 max
     session = resyncSession(session.completed, session.points, 'progress', session.stage);
   }
   return session;
@@ -538,8 +540,10 @@ export function syncSession(completed: ReadonlySet<string>, points: number, stag
     resyncSession(completed, points, 'clear', stage);
     return;
   }
-  if (externalProgressPending) {
-    // 他分頁推進：shutdown 不可把舊複本寫回 session 蓋掉新進度
+  if (externalProgressPending
+    || (session && hasUnincorporatedProgress(completed, points, stage))) {
+    // 他分頁推進（storage 漏接磁碟比對補查，第129輪；須用傳入複本比，
+    // 只改 getSession 會被下方整包寫回蓋掉）：不可舊複本蓋新進度
     resyncSession(completed, points, 'progress', stage);
     return;
   }
