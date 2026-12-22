@@ -487,8 +487,15 @@ export function resyncAfterExternalClear(
     const now = Date.now();
     if (now - lastEpochCheck < 1000) return null;
     lastEpochCheck = now;
-    if (baselineEpoch === null || readEpoch() === baselineEpoch) return null;
-    return resyncSession(completed, points, 'clear', localStage);
+    if (baselineEpoch !== null && readEpoch() !== baselineEpoch) {
+      return resyncSession(completed, points, 'clear', localStage);
+    }
+    // 同血統推進不改 epoch（第131輪）：storage 事件漏接時磁碟比對
+    // 補查（同 getSession/syncSession 第129輪），大廳閒置複本即時同步
+    if (hasUnincorporatedProgress(completed, points, localStage)) {
+      return resyncSession(completed, points, 'progress', localStage);
+    }
+    return null;
   }
   // progress 旗標在但 epoch 已變（清檔事件序中途）：clear 優先，
   // stage 取磁碟，勿以 max 保留舊 stage2

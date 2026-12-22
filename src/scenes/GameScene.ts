@@ -2522,18 +2522,18 @@ export class GameScene extends Phaser.Scene {
    * 近戰揮擊殘影（比照 class_Effect_FourArmsAttackSwipe）：
    * 在角色前方生成弧形揮擊特效，透明度 80% → 40% → 消失快速淡出。
    */
-  private meleeSwipe(dir: 1 | -1, range: number): void {
+  private meleeSwipe(dir: 1 | -1, range: number, startOffset = 0): void { // startOffset=批次逾期錨（第131輪）
     const h = this.player.form?.displayHeight ?? 66;
     const x = this.player.x + dir * this.player.displayWidth * 0.26; // 拳頭錨點
     const y = this.player.y - h * 0.55;
     const swipe = this.add
-      .ellipse(x, y, range * 1.1, h * 0.9, 0xffffff, 0.8)
+      .ellipse(x, y, range * 1.1, h * 0.9, 0xffffff, startOffset > 0 ? 0.4 : 0.8)
       .setOrigin(dir > 0 ? 0 : 1, 0.5)
       .setDepth(this.player.depth); // zSort 同公式 500+posY*10，無 +1（1_158.ls）
     this.trackEffect(swipe);
     // 原版 swipe 特效 3 幀 blend 80/40/40 後 kill（1_353/1_354/1_367.ls），不放大
-    this.fxAfter(1, () => { if (swipe.active) swipe.setAlpha(0.4); });
-    this.fxAfter(3, () => swipe.destroy());
+    if (startOffset === 0) this.fxAfter(1, () => { if (swipe.active) swipe.setAlpha(0.4); });
+    this.fxAfter(Math.max(1, 3 - startOffset), () => swipe.destroy());
   }
 
   /**
@@ -2608,6 +2608,7 @@ export class GameScene extends Phaser.Scene {
     keys: string[], x: number, y: number, flipX = false,
     alpha: number | number[] = 1, groundY?: number,
     follow?: () => [number, number] | null, // 每幀 setPos 跟隨（bot 攻擊特效）
+    startOffset = 0, // 批次逾期錨（第131輪）：跳過已逾期幀、總時長不延長
   ): void {
     if (!keys.length) return;
     const firstValid = keys.find((k) => this.textures.exists(k));
@@ -2623,7 +2624,7 @@ export class GameScene extends Phaser.Scene {
       else img.setOrigin(0.5, 1);
     };
     const img = this.add.image(x, y, firstValid ?? 'blank-1px')
-      .setFlipX(flipX).setDepth(groundY ?? y).setAlpha(alphaAt(0)); // zSort locZ=500+posY*10 無額外偏移（1_158.ls）
+      .setFlipX(flipX).setDepth(groundY ?? y).setAlpha(alphaAt(Math.min(startOffset, keys.length - 1))); // zSort locZ=500+posY*10 無額外偏移（1_158.ls）
     this.trackEffect(img);
     // 缺幀照佔一幀（member(0) 空幀，1_166.ls），不壓縮後續時序
     const showAt = (i: number) => {
@@ -2638,12 +2639,13 @@ export class GameScene extends Phaser.Scene {
         img.setVisible(false);
       }
     };
-    showAt(0);
+    const start = Math.min(startOffset, keys.length - 1);
+    showAt(start);
     keys.forEach((_key, i) => {
-      if (i === 0) return;
-      this.fxAfter(i, () => showAt(i));
+      if (i <= start) return;
+      this.fxAfter(i - start, () => showAt(i));
     });
-    this.fxAfter(keys.length, () => img.destroy());
+    this.fxAfter(keys.length - start, () => img.destroy());
   }
 
   /** 爆炸特效（class_Effect_*）：pos 為原版 actor pos，posZ 為離地高度 */
@@ -2660,13 +2662,14 @@ export class GameScene extends Phaser.Scene {
    */
   private playCharEffect(
     key: string, x: number, y: number, posZ: number, dir: number,
-    follow?: () => [number, number] | null,
+    follow?: () => [number, number] | null, startOffset = 0,
   ): boolean {
     const seq = EFFECT_SEQUENCES[key];
     if (!seq || !seq.frames.some((f) => this.textures.exists(f)
       || isBootPendingActive(f))) return false; // 永久缺檔回 false 走 swipe fallback
     this.playEffectFrames(seq.frames, x, y - posZ, dir < 0, seq.alphas ?? 1, y,
-      follow ? () => { const p = follow(); return p ? [p[0], p[1] - posZ] : null; } : undefined);
+      follow ? () => { const p = follow(); return p ? [p[0], p[1] - posZ] : null; } : undefined,
+      startOffset);
     return true;
   }
 
@@ -3302,9 +3305,10 @@ export class GameScene extends Phaser.Scene {
       // 1_355.ls）+ diamondhead_shoot vol80；命中 burst + diamondhead_splat vol30
       // （1_362/1_355.ls triggerPayoff，於 shots overlap 處理）。
       const dur = this.player.playAction('attack', {
-        onHitFrame: () => {
+        onHitFrame: (overdue) => { // burst 視覺錨逾期幀（第131輪，投射物判定不動）
           this.playCharEffect(
             'diamondheadBurst', this.player.x + 70 * dir, this.player.y, 70, dir,
+            undefined, overdue,
           );
           const s = this.shots.create(
             this.player.x + 20 * dir, this.player.y - 60,
@@ -3507,8 +3511,8 @@ export class GameScene extends Phaser.Scene {
         // class_Effect_BenAttackSwipe（1_354.ls）：pos=owner.pos、posZ0、
         // ben_swipe x3 alpha 0.8/0.4/0.4；origin 用戶 2026-12-21 定案
         // [7/46,54/17]（EFFECT_REG，取代原版 reg(-1,42)，勿改回）；缺圖 meleeSwipe 占位
-        if (!this.playCharEffect('benSwipe', this.player.x, this.player.y, 0, attackDir)) {
-          this.meleeSwipe(attackDir, range);
+        if (!this.playCharEffect('benSwipe', this.player.x, this.player.y, 0, attackDir, undefined, overdue)) {
+          this.meleeSwipe(attackDir, range, overdue);
         }
         // meleeAttackCheck（1_158.ls）：方向朝向、dist=dx^2+(dy/0.8)^2-size^2
         // <= range^2、lineOfSight；命中 b10_punch1 vol80、未命中 miss_med vol80（1_47.ls）
@@ -5106,11 +5110,36 @@ export class GameScene extends Phaser.Scene {
       this.aiClock = this.capAcc(this.aiClock + delta);
       let aiSteps = 0;
       while (this.aiClock >= 1000 / 30) { this.aiClock -= 1000 / 30; aiSteps++; }
+      // aiFrozen 逐歩化（第131輪，同第130輪 collideRun）：inputLock
+      // 批次中段到期時，鎖定期內的步只跑 pending/動畫（原版凍結語意）、
+      // 不跑 AI，避免整批以批次末判定早啟動 1-2 步。步邏輯幀為
+      // gameFrame-aiSteps+1..gameFrame，鎖定條件 logical<inputLockFrame；
+      // gameSteps!==aiSteps 異例不套公式、維持現行行為
+      const frozenSteps = gameSteps === aiSteps
+        ? Phaser.Math.Clamp(this.inputLockFrame - (this.gameFrame - aiSteps + 1), 0, aiSteps)
+        : 0;
+      if (frozenSteps > 0) {
+        this.enemies.getChildren().forEach((obj) => {
+          (obj as Enemy).setVelocity(0, 0);
+        });
+        for (let step = 0; step < frozenSteps; step++) {
+          this.stepLag = aiSteps - 1 - step; // 總步數算 lag，backdate 不足防雙減
+          [...this.enemies.getChildren()].forEach((obj) => {
+            const e = obj as Enemy;
+            if (e.active && e.isBoss && !e.aiDead) this.bossActionOnlyStep(e);
+            else if (e.active && !e.isBoss) {
+              if (e.getData('pendingSpawn')) { e.setData('pendingSpawn', false); e.setVisible(true); }
+              this.consumeEnemyPending(e);
+              this.updateEnemyAnim(e);
+            }
+          });
+        }
+      }
       [...this.enemies.getChildren()].forEach((obj) => {
         const e = obj as Enemy;
-        if (e.active && e.isBoss && !e.aiDead) this.updateBoss(e, aiSteps);
+        if (e.active && e.isBoss && !e.aiDead) this.updateBoss(e, aiSteps - frozenSteps);
       });
-      for (let step = 0; step < aiSteps; step++) {
+      for (let step = frozenSteps; step < aiSteps; step++) {
         this.stepLag = aiSteps - 1 - step;
         [...this.enemies.getChildren()].forEach((obj) => {
           const e = obj as Enemy;
