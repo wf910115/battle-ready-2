@@ -1933,7 +1933,11 @@ export class GameScene extends Phaser.Scene {
   private changeLevel(kind: 'level' | 'boss', onEnter: () => void): void {
     this.clearHudMessage();
     // pendingSfx 不跨關孤兒補播（第133輪）；game_win 為結算音保留
-    this.pendingSfx = this.pendingSfx.filter((e) => e.key === 'b10_game_win');
+    // popup_dis 為 accept 關窗音（closeMissionPopup 剛登記），保留至
+    // CHANGE_LEVEL 淡出 15 幀內補播，showLoadScreen 再清（第145輪；
+    // 原只留 game_win，缺檔時 accept 永遠無關閉音、cancel 卻能補）
+    this.pendingSfx = this.pendingSfx.filter((e) => e.key === 'b10_game_win'
+      || e.key === 'b10_messaging_popup_dis');
     // 新 HUD points displayed=points 直接 snap（1_146/1_158.ls），不跨關滾動
     this.displayScore = this.score; this.scoreTarget = this.score; this.scoreTicks = 0;
     this.comboIndex.clear(); // 新 class_Game 新 KeyCombo（1_158.ls）
@@ -2081,6 +2085,9 @@ export class GameScene extends Phaser.Scene {
     // unloadLevel stopAllSounds（1_65/1_158.ls:248-249）後才起 music_intro
     audioMgr(this).stopAllSounds();
     this.bgmKey = ''; this.musicEventId = 0; this.bgmPending = false; this.introMusicPending = false;
+    // stopAllSounds 後 pending 一併清（第145輪）：countertick/game_win/
+    // popup_dis 缺檔遲到不在載入/WIN 畫面孤兒補播（註解原稱會清但漏實作）
+    this.pendingSfx = []; this.pendingCountertickExpire = 0;
     this.playIntroMusic(); // vol30（1_97/1_299.ls）
     const bg = this.add.rectangle(300, 200, 600, 400, 0x000000)
       .setScrollFactor(0).setDepth(21000);
@@ -2209,6 +2216,9 @@ export class GameScene extends Phaser.Scene {
     this.clearHudMessage();
     audioMgr(this).stopAllSounds(); // 1_65/1_158.ls:248-249
     this.bgmKey = ''; this.musicEventId = 0; this.bgmPending = false; this.introMusicPending = false;
+    // stopAllSounds 後 pending 一併清（第145輪）：countertick/game_win/
+    // popup_dis 缺檔遲到不在載入/WIN 畫面孤兒補播（註解原稱會清但漏實作）
+    this.pendingSfx = []; this.pendingCountertickExpire = 0;
     this.playIntroMusic(); // vol30（1_100.ls）
     const bg = this.add.rectangle(300, 200, 600, 400, 0x000000)
       .setScrollFactor(0).setDepth(21000);
@@ -5057,8 +5067,12 @@ export class GameScene extends Phaser.Scene {
     // 從未畫出（第142輪開窗取樣異常成因）。彈窗期 gameFrame
     // 本就凍結，main 域全體一致慢放不跳繪製；關窗回呼在 drain
     // 內使 popupAlien 變 null 後同批後續步恢復正常補步
+    // 第145輪擴及 screenWait/worldFrozen：載入/WIN/CHANGE_LEVEL 的
+    // ben_loading/win_screen/allFade 同為 1 幀/格短幀視覺，批次補步
+    // 中間幀同樣整段跳過從未畫出；逐步重算，狀態翻轉自動接續
     while (this.frameClock >= 1000 / 30
-      && !(this.popupAlien && mainSteps >= 1)) {
+      && !((this.popupAlien || this.screenWait || this.worldFrozen)
+        && mainSteps >= 1)) {
       this.frameClock -= 1000 / 30;
       // 逐步重算凍結：排空回呼改旗標（關 popup 進 CHANGE_LEVEL、
       // CHANGE_LEVEL 15f 開載入畫面）須影響同批後續步
@@ -5130,8 +5144,11 @@ export class GameScene extends Phaser.Scene {
       // （countdown lockInput 同幀接續上鎖，不留可輸入空檔）
       this.drainFrameQueue(!frameFrozen);
     }
-    // 彈窗慢放丟棄多餘整步、保留餘數相位（第143輪，見上）
-    if (this.popupAlien) this.frameClock %= 1000 / 30;
+    // 彈窗/載入/WIN/CHANGE_LEVEL 慢放丟棄多餘整步、保留餘數相位
+    // （第143/145輪，見上；防次 render 追趕 defeats cap）
+    if (this.popupAlien || this.screenWait || this.worldFrozen) {
+      this.frameClock %= 1000 / 30;
+    }
     // skillCd 以 player 步數扣減（wheelHeld 期間 player 影格凍結，同步不扣）；
     // 在 useSkill 輪詢前扣，總長=攻擊幀數+1（原版連發間隔，1_89/1_158.ls）
     if (!this.transform.wheelHeld) {

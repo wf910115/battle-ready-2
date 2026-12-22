@@ -297,14 +297,25 @@ export function drainBootPending(scene: Phaser.Scene): void {
       scene.load.text(f.key, f.url);
       // 遲到 level JSON 下一關 loadMap 重讀 cache.json 自動生效；
       // badge/healthbar config 只在 Game create 讀，遲到者重進 Game 套用
-      bootTextCleanup.get(f.key)?.(); // off 上一 attempt 殘留 once
-      const onTextDone = (): void => {
+      bootTextCleanup.get(f.key)?.(); // off 上一 attempt 殘留 listener
+      // 掛全域 cache.text ADD 而非場景 loader filecomplete（第145輪）：
+      // LoaderPlugin.shutdown 清 listener 但不 abort XHR，跨場景完成
+      // 照常入 text cache、parse 回呼卻永不觸發，要等 750 主幀
+      // recheck 才補 parse，期間接受任務整關走模式 A fallback。
+      // ADD 對任何 key 觸發，故以 on+key 比對自清（不可用 once）
+      const onTextAdd = (_cache: unknown, key: string): void => {
+        if (key !== f.key) return;
+        scene.cache.text.events.off('add', onTextAdd);
         bootTextCleanup.delete(f.key);
-        parseBootText(scene, f.key);
+        if (parseBootText(scene, f.key)) {
+          const ix = bootPending.findIndex((x) => x.type === 'text'
+            && x.key === f.key);
+          if (ix >= 0) bootPending.splice(ix, 1); // 已 parse 入 json，prune
+        }
       };
       bootTextCleanup.set(f.key,
-        () => scene.load.off(`filecomplete-text-${f.key}`, onTextDone));
-      scene.load.once(`filecomplete-text-${f.key}`, onTextDone);
+        () => scene.cache.text.events.off('add', onTextAdd));
+      scene.cache.text.events.on('add', onTextAdd);
     } else continue;
     const q = queuedLoaderFile(scene.load, f.type, f.key);
     // q===preExisting：既存檔在 queue 存活、新檔被丟棄，登記 undefined

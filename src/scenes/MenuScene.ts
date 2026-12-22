@@ -98,7 +98,13 @@ export class MenuScene extends Phaser.Scene {
 
   update(_time: number, delta: number): void {
     this.audioClock = Math.min(this.audioClock + delta, 3 * (1000 / 30)); // MAX_STEPS 3，丟棄 backlog
-    while (this.audioClock >= 1000 / 30) {
+    // 每 render 最多 1 主步（第145輪，比照彈窗第143輪）：Menu 無
+    // gameplay，intro_anim 尾段/黑幕/文字 blend 皆 1 幀/格短幀，
+    // 批次補步中間幀整段跳過從未畫出；正常 60/30Hz 永不觸發，
+    // 僅掉幀時 main 域一致慢放，丟棄多餘整步保留餘數相位
+    let menuSteps = 0;
+    while (this.audioClock >= 1000 / 30 && menuSteps < 1) {
+      menuSteps++;
       this.audioClock -= 1000 / 30;
       this.mainFrame++;
       [...this.mainTickers].forEach((cb) => cb()); // ticker 先於事件排空（固定序）
@@ -129,6 +135,7 @@ export class MenuScene extends Phaser.Scene {
         } else ensureAudioFile(this, 'b10_countertick'); // 冷卻邊界屆滿重試（第136輪）
       }
     }
+    this.audioClock %= 1000 / 30; // cap1 丟棄多餘整步、保留餘數（第145輪）
   }
 
   create(): void {
