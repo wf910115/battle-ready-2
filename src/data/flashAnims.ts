@@ -96,7 +96,7 @@ export function playFlashAnim(
   // 左小玟/右英雄動畫在下層照常 loop，覆蓋不碰左右
   let freezeOver: Phaser.GameObjects.Image | null = null;
   if (opts.freezeBubble && scene.textures.exists(opts.freezeBubble.textureKey)) {
-    freezeOver = scene.add.image(x - 4.5, y + 5, opts.freezeBubble.textureKey)
+    freezeOver = scene.add.image(x - 3, y + 5, opts.freezeBubble.textureKey)
       .setOrigin(0.5, 0.5).setVisible(false);
     if (opts.depth !== undefined) freezeOver.setDepth(opts.depth + 1);
     if (opts.scrollFactor0) freezeOver.setScrollFactor(0);
@@ -144,7 +144,7 @@ export function playFlashAnim(
 
 /** 彈窗中間文字首次完整的主幀位置（講完停住覆蓋時機） */
 export const POPUP_TEXT_FREEZE_AT: Record<string, number> = {
-  diamondhead: 147, fourarms: 137, ghostfreak: 162, greymatter: 132,
-  heatblast: 162, ripjaw: 132, stinkfly: 158, upgrade: 132,
-  wildmutt: 162, xlr8: 162,
+  diamondhead: 170, fourarms: 170, ghostfreak: 170, greymatter: 170,
+  heatblast: 170, ripjaw: 170, stinkfly: 170, upgrade: 170,
+  wildmutt: 170, xlr8: 170,
 };
