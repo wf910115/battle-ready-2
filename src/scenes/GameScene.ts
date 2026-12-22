@@ -10,7 +10,7 @@ import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { ensureAudioFile } from '../systems/ensureAudio';
 import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, peekDiskStage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
-import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
+import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, POPUP_TEXT_FREEZE, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, isBootPendingActive, queuedLoaderFile } from './BootScene';
 import {
   BREAKABLES, ENEMY_TILE_KIND, LEVEL_BY_MAP, MISSION_TILE_HERO, TILE, TILE_SIZE,
@@ -4871,6 +4871,22 @@ export class GameScene extends Phaser.Scene {
     if (w && w !== doneId && FLASH_POPUP[w]) this.ensurePopupFlash(w);
   }
 
+
+  /** 中間文字框跑完停住：at 主幀後以完整幀裁切（145,25,190,175）覆蓋，
+   * 左右小玟/英雄動畫在下層照常 loop（2026-12-23 用戶要求） */
+  private addPopupTextFreeze(id: string, key: string, ax: number, ay: number, delay: number): void {
+    const fz = POPUP_TEXT_FREEZE[id];
+    if (!fz) return;
+    this.afterMainFrames(fz.at + delay, () => {
+      if (this.popupAlien?.id !== id || this.popupClosing) return;
+      if (!this.textures.exists(key)) return;
+      const over = this.add.image(ax, ay, key, fz.frame)
+        .setOrigin(247 / 495, 110 / 220).setDepth(10502).setScrollFactor(0)
+        .setCrop(145, 25, 190, 175);
+      this.popupObjs.push(over);
+    }, true);
+  }
+
   /** popup 圖集入 cache 後：非 wanted 者移除保峰值；彈窗已開且正
    * 顯示靜圖 fallback 者立即換上動畫（自第 1 幀播） */
   private onPopupFlashReady(id: string, key: string): void {
@@ -4897,6 +4913,7 @@ export class GameScene extends Phaser.Scene {
     if (!flash) return;
     this.popupFlashShown = true;
     this.popupObjs.push(flash);
+    this.addPopupTextFreeze(id, key, ax, ay, 1);
     this.popupObjs = this.popupObjs.filter((o) => o !== fb);
     fb.destroy();
     this.popupFlashFallback = null;
@@ -7808,7 +7825,8 @@ export class GameScene extends Phaser.Scene {
           { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: true, loopFrom: 29, origin: [247 / 495, 110 / 220],
             driver: this.mainFrameDriver() })
         : null;
-      if (flash) { this.popupFlashShown = true; this.popupObjs.push(flash); }
+      if (flash) { this.popupFlashShown = true; this.popupObjs.push(flash);
+        this.addPopupTextFreeze(a.id, `flash-popup-${a.id}`, ax, ay, 2); }
       else {
         const animKey = a.id === 'diamondhead' && this.textures.exists('diamondhead_r_ready')
           ? 'diamondhead_r_ready'

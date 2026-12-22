@@ -129,3 +129,14 @@ export function playFlashAnim(
   } else start();
   return img;
 }
+
+/** 彈窗中間文字對話框跑完一輪停住（2026-12-23 用戶要求防 loop 出問題）：
+ * frame=文字完整幀、at=seq 中文字首次完整的位置（主幀數）；
+ * 左右小玟/英雄動畫照常 loop，中間框以完整幀裁切覆蓋停住 */
+export const POPUP_TEXT_FREEZE: Record<string, { frame: number; at: number }> = {
+  diamondhead: { frame: 61, at: 147 }, fourarms: { frame: 53, at: 137 },
+  ghostfreak: { frame: 65, at: 162 }, greymatter: { frame: 61, at: 132 },
+  heatblast: { frame: 65, at: 162 }, ripjaw: { frame: 52, at: 132 },
+  stinkfly: { frame: 66, at: 158 }, upgrade: { frame: 55, at: 132 },
+  wildmutt: { frame: 65, at: 162 }, xlr8: { frame: 70, at: 162 },
+};
