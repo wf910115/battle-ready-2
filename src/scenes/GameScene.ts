@@ -8,7 +8,7 @@ import { EFFECT_SEQUENCES } from '../data/effectSequences';
 import { FRAME_REG } from '../data/frameReg';
 import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
-import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
+import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, peekDiskStage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, isBootPendingActive, queuedLoaderFile } from './BootScene';
 import {
@@ -57,6 +57,7 @@ const mapFailedAt = new Map<string, number>(); // 模式 A 地圖圖失敗冷卻
 const bgmInFlight = new Map<string, number>();
 const bgmFailedAt = new Map<string, number>(); // 失敗冷卻：25 秒內不重 queue（防 404 以 30fps 狂重試）
 const flashFailedAt = new Map<string, number>(); // ben_loading/win 圖集失敗冷卻（同 bgmFailedAt）
+const flashPopupFailedAt = new Map<string, number>(); // popup 圖集失敗冷卻跨 create 保留（第125輪：原 mainFrame 計+create 清零，反覆進出 Game 可繞過 25 秒冷卻重打 404）
 
 /** Menu 移除 Game 專用圖集（win/popup/map-*）後同步清 in-flight 記錄：
  *  遲到抵達被 Menu 守衛移除時，記錄若殘留，重進 Game 的
@@ -454,7 +455,6 @@ export class GameScene extends Phaser.Scene {
   // 靠近終端機預載、開窗確保載入；遲到完成時把靜圖 fallback 換成動畫
   private flashPopupLoading = new Set<string>();
   private flashPopupAttempt = new Map<string, number>(); // id -> attempt 序號：舊 watchdog 不誤判新 attempt 逾時（create 不清、序號單調）
-  private flashPopupFailed = new Map<string, number>(); // id -> 失敗主幀（冷卻 750 幀後重試）
   private flashPopupWanted: string | null = null; // 最近請求的英雄，載入完成時非 wanted 者移除保峰值
   // popup addtexture once 的上一 attempt 清理函式（id -> off）：stall
   // 放行刻意保留 once 等遲到，但新 attempt 再註冊一組後舊者成永久
@@ -492,8 +492,10 @@ export class GameScene extends Phaser.Scene {
   // 批次補步 lag（第121輪）：updateFxQueue 先把 fxFrame 推至批次末，
   // AI 才逐歩跑；步 step 啟動的 hit/attack fx 截止須 backdate
   // lag=steps-1-step，否則 animAge 已前進、busy/發射晚 lag 幀。
-  // 僅 AI 迴圈內有效，迴圈後歸零（碰撞期 damageEnemy 直呼 lag=0）
-  private aiStepLag = 0;
+  // AI/碰撞步進迴圈內有效、其餘恆 0；fxAfter 中央減之（第125輪統一，
+  // 涵蓋 playEffectFrames/damageBreakable/pickupBlink 同步間接排程），
+  // aiBusyUntil/pendingDue/lastChoiceAt 另手動減（非 fxAfter）
+  private stepLag = 0;
   // allFade 單一 allFadeDelta 覆寫（1_73.ls），同以 gameFrame 索引步進
   private allFade: { startFrame: number; frames: number; toBlack: boolean } | null = null;
   /** 原版狀態機鎖輸入（INTRO/COUNTDOWN/MISSION_COMPLETE 等，class_Game 1_158.ls） */
@@ -852,7 +854,7 @@ export class GameScene extends Phaser.Scene {
     this.popupFlashFallback = null; this.popupFlashShown = false; this.popupInfoBuilder = null;
     // 載入中離場時 LoaderPlugin.shutdown 清掉 complete/loaderror 回呼，
     // Loading/Failed 若不重置該英雄圖集整 session 卡靜圖 fallback
-    this.flashPopupLoading.clear(); this.flashPopupFailed.clear();
+    this.flashPopupLoading.clear(); // Failed 冷卻跨場景保留（模組層 flashPopupFailedAt）
     this.flashPopupWanted = null;
     this.popupClosing = false; this.popupInfoReady = false; this.markerLatch.clear();
     this.pendingUntransform = false; this.popupTransformKey = false;
@@ -1723,8 +1725,14 @@ export class GameScene extends Phaser.Scene {
 
   /** 世界排程：frames 幀後執行，凍結條件下不推進（見 fxQueue 註解） */
   private fxAfter(frames: number, fn: () => void): void {
-    if (frames <= 0) { fn(); return; }
-    this.fxQueue.push({ at: this.fxFrame + frames, fn });
+    // 中央減 stepLag（第125輪 stepLag 統一）：批次補步時 fxFrame 已推至
+    // 批次末，步內同步排程（AI/碰撞/playEffectFrames/damageBreakable/
+    // pickupBlink 間接呼叫）截止 backdate 至邏輯幀；drain 回呼內再排程
+    // 時 stepLag=0（不變量：update 開頭/碰撞後歸零），相對排程不雙減。
+    // frames-stepLag<=0 同步立即執行為既有 catch-up 語意（多幀依序套用）
+    const f = frames - this.stepLag;
+    if (f <= 0) { fn(); return; }
+    this.fxQueue.push({ at: this.fxFrame + f, fn });
   }
 
   /** 累積器上限 3 步（原版 tempo 慢動作語意：機器慢整體慢、不補幀螺旋；
@@ -2943,9 +2951,8 @@ export class GameScene extends Phaser.Scene {
    * age61~69 blend 90->10 淡出；age70 kill + game.bossDead()（-> WIN_GAME）。
    */
   private bossDeathSequence(e: Enemy): void {
-    // 批次補步 backdate（同非 Boss 死亡路徑）：fxAfter 截止減
-    // aiStepLag，死亡影格/爆炸/淡出/age70 不晚邏輯幀 1-2 幀
-    const lag = this.aiStepLag;
+    // 批次補步 backdate 由 fxAfter 中央減 stepLag（第125輪），
+    // 死亡影格/爆炸/淡出/age70 不晚邏輯幀 1-2 幀
     e.aiDead = true;
     e.setAlpha(1); // PHASE 格死亡 paint 跳過 aiDead，0.3 殘留至 age61 淡出會亮度突跳
     // dead 序列 70 幀（1_135.ls boss_hit/boss_hit_pink 交替閃爍）
@@ -2956,14 +2963,14 @@ export class GameScene extends Phaser.Scene {
     // 影格一幀、整段幀序晚 1 幀（index68 未渲染即 destroy）
     this.applyEnemyFrame(e, 'dead');
     for (let i = 1; i <= 68; i++) { // index1~68 對應 age2~69
-      this.fxAfter(i - lag, () => { if (e.active && seq === this.stateSeq) this.applyEnemyFrame(e, 'dead'); });
+      this.fxAfter(i, () => { if (e.active && seq === this.stateSeq) this.applyEnemyFrame(e, 'dead'); });
     }
     e.setVelocity(0, 0);
     (e.body as Phaser.Physics.Arcade.Body).enable = false;
     const dir = e.flipX ? -1 : 1;
     const { x, y } = e;
     e.setTintFill(0x000000); // age1 foreColor=0
-    this.fxAfter(1 - lag, () => { if (e.active) e.clearTint(); }); // age2 foreColor=255
+    this.fxAfter(1, () => { if (e.active) e.clearTint(); }); // age2 foreColor=255
     const booms: [number, number, number, boolean][] = [
       // [age, xOffset*Dir, posZ, explosion3 vol40]
       [41, -19, 30, true], [45, 45, 69, false], [47, 5, 131, true],
@@ -2971,7 +2978,7 @@ export class GameScene extends Phaser.Scene {
       [52, -24, 73, true], [53, -58, 30, false], [54, 13, 69, true],
     ];
     booms.forEach(([age, ox, posZ, sfx]) => {
-      this.fxAfter(age - 1 - lag, () => { // age N 距 age1 為 N-1 幀
+      this.fxAfter(age - 1, () => { // age N 距 age1 為 N-1 幀
         if (seq !== this.stateSeq) return; // 已換關/結算：勿在新場景爆
         this.playExplosion('bigRobot', x + ox * dir, y, posZ, dir < 0);
         if (sfx && this.cache.audio.exists('b10_explosion3')) {
@@ -2980,11 +2987,11 @@ export class GameScene extends Phaser.Scene {
       });
     });
     for (let age = 61; age <= 69; age++) {
-      this.fxAfter(age - 1 - lag, () => {
+      this.fxAfter(age - 1, () => {
         if (e.active && seq === this.stateSeq) e.setAlpha((100 - (age - 60) * 10) / 100); // blend 90..10
       });
     }
-    this.fxAfter(69 - lag, () => { // dead age70
+    this.fxAfter(69, () => { // dead age70
       if (seq !== this.stateSeq) {
         // WINNER retrigger 已先結算（stateSeq 遞增）：勿誤觸
         // onBossDefeated，但屍體仍須銷毀，否則以當下 alpha（含
@@ -3619,7 +3626,7 @@ export class GameScene extends Phaser.Scene {
       if (act === 'hit' && (curHit || pending)) return;
       if (act === 'dead' && pending === 'dead') return;
       e.setData('pendingAction', act);
-      e.setData('pendingDue', this.gameFrame + delay);
+      e.setData('pendingDue', this.gameFrame + delay - this.stepLag); // 批次補步 backdate（第125輪）
       return;
     }
     this.startEnemyHit(e);
@@ -3649,12 +3656,12 @@ export class GameScene extends Phaser.Scene {
       (e.body as Phaser.Physics.Arcade.Body).enable = false;
       // 死亡動作 age1 foreColor=0 黑剪影、age2=255（1_58/1_206/1_211 等）
       e.setTintFill(0x000000);
-      this.fxAfter(1 - this.aiStepLag, () => { if (e.active) e.clearTint(); });
+      this.fxAfter(1, () => { if (e.active) e.clearTint(); });
       const kind = e.getData('kind') as string;
       const isMinion = kind === 'minion1' || kind === 'minion2';
       const sfx = isMinion ? 'bot_electriczap'
         : kind === 'bugbot' || kind === 'nosebot' ? 'b10_explosion1' : 'b10_explosion4';
-      this.fxAfter((isMinion ? 10 : 13) - 1 - this.aiStepLag, () => { // age N 距 age1 為 N-1 幀
+      this.fxAfter((isMinion ? 10 : 13) - 1, () => { // age N 距 age1 為 N-1 幀
         if (e.active && this.cache.audio.exists(sfx)) { // 換關後不補播（同爆炸特效守衛）
           audioMgr(this).playSound(sfx, (isMinion ? 0.5 : 0.8) * 100, PRI.LOW);
         }
@@ -3666,7 +3673,7 @@ export class GameScene extends Phaser.Scene {
           this.playExplosion(small ? 'smallRobot' : 'bigRobot', e.x, e.y, small ? 20 : 40, e.flipX);
         }
       });
-      this.fxAfter((isMinion ? 30 : 15) - this.aiStepLag, () => e.destroy());
+      this.fxAfter(isMinion ? 30 : 15, () => e.destroy());
       return;
     }
     // Boss HIT 重入以 bossState 為準（latch 保證同段 HIT 只擲一次 angry、
@@ -3694,11 +3701,11 @@ export class GameScene extends Phaser.Scene {
     // （waiting 嚴格大於 aiBusyUntil=+4 於第 5 幀釋放）；age1 foreColor=0
     e.aiWasHit = true;
     e.setData('animBusyAction', 'hit');
-    e.aiBusyUntil = this.fxFrame + 4 - this.aiStepLag;
+    e.aiBusyUntil = this.fxFrame + 4 - this.stepLag;
     e.setTintFill(0x000000);
-    this.fxAfter(1 - this.aiStepLag, () => { if (e.active) e.clearTint(); });
+    this.fxAfter(1, () => { if (e.active) e.clearTint(); });
     for (let i = 0; i < 4; i++) {
-      this.fxAfter(i - this.aiStepLag, () => {
+      this.fxAfter(i, () => {
         // moveBy(-10*Dir) 用當下 Dir（hit 全系列）：hit 中反側再受擊只面向，
         // 剩餘後退步反向，不捕捉首次 dir
         if (e.active && !e.aiDead) this.moveByChar(e, -10 * (e.flipX ? -1 : 1), 0, this.enemyMask(e));
@@ -3735,7 +3742,7 @@ export class GameScene extends Phaser.Scene {
       if (act === 'hit' && (this.player.actionState === 'hit' || this.pendingPlayerAction)) return true;
       if (act === 'dead' && this.pendingPlayerAction === 'dead') return true;
       this.pendingPlayerAction = act;
-      this.pendingPlayerDue = this.gameFrame + delay;
+      this.pendingPlayerDue = this.gameFrame + delay - this.stepLag; // 同上，startPlayerHit 錨點為邏輯幀
       return true;
     }
     return this.startPlayerHit();
@@ -4361,9 +4368,19 @@ export class GameScene extends Phaser.Scene {
           // storage 事件漏接的他分頁推進：resync 無旗標只查 epoch、
           // 推進不改 epoch 會回 null 誤報 bosslocked（第118輪）；
           // 觸門前以磁碟比對補設 progress 旗標再同步
-          if (!this.transform.transformed && !this.player.form && !this.transform.busy
+          const transformedNow = (this.transform.transformed || this.player.form)
+            && !this.transform.busy;
+          if (!transformedNow && !this.transform.busy
             && hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
             noteExternalProgress();
+          }
+          // 變身中同血統同 stage 推進先套用再判門（第125輪）；stale 或
+          // stage 將翻轉則擋門且不吃 300f 冷卻、不播假 bosslocked，
+          // 變回 resync 後立即觸門（原無條件寫冷卻+以 stale 複本判定）
+          if (transformedNow && !this.tryTransformedResync()
+            && (isStaleLineage()
+              || hasUnincorporatedProgress(this.completed, this.score, this.stage))) {
+            continue;
           }
           const flipped = !this.transform.transformed && !this.player.form
             && !this.transform.busy && this.applyLobbyResync();
@@ -4466,7 +4483,11 @@ export class GameScene extends Phaser.Scene {
       // stage 翻轉已 loadMap 傳送回起點，本幀不開窗
       let blocked = false;
       if (this.transform.transformed || this.player.form) {
-        blocked = isStaleLineage();
+        // 同血統同 stage 推進先套用（第125輪），不開他分頁已完成英雄；
+        // stale/stage 翻轉待套用擋開窗、latch 還原 idle 既有邏輯重開
+        blocked = !this.tryTransformedResync()
+          && (isStaleLineage()
+            || hasUnincorporatedProgress(this.completed, this.score, this.stage));
       } else {
         if (hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
           noteExternalProgress();
@@ -4527,10 +4548,10 @@ export class GameScene extends Phaser.Scene {
       if (this.textures.exists(k)) this.textures.remove(k);
     }
     if (this.textures.exists(key) || this.flashPopupLoading.has(id)) return;
-    const failedAt = this.flashPopupFailed.get(id);
+    const failedAt = flashPopupFailedAt.get(id);
     if (failedAt !== undefined) {
-      if (this.mainFrame - failedAt < 750) return; // 冷卻中不 spam 重試
-      this.flashPopupFailed.delete(id); // 冷卻屆滿：本次呼叫即重試
+      if (performance.now() - failedAt < 25000) return; // 冷卻中不 spam 重試
+      flashPopupFailedAt.delete(id); // 冷卻屆滿：本次呼叫即重試
     }
     // 序列化：已有別位圖集載入中只記 wanted，完成/失敗後再載最新
     // wanted（預載 best-effort、開窗有靜圖 fallback）；不序列化時
@@ -4618,7 +4639,7 @@ export class GameScene extends Phaser.Scene {
         this.load.off('loaderror', onErr); // 自清防禦（watchdog finish 本已 off）
         return;
       }
-      this.flashPopupFailed.set(id, this.mainFrame);
+      flashPopupFailedAt.set(id, performance.now());
       // 404 的 addtexture once 永不觸發，不移除則冷卻重試每次多留一個
       // （stall 逾時路徑不經此處，保留 once 等遲到入 cache）
       this.textures.off(`addtexture-${key}`, onAdd);
@@ -4638,7 +4659,7 @@ export class GameScene extends Phaser.Scene {
       if (this.flashPopupAttempt.get(id) !== attempt) return; // 已有新 attempt：舊 watchdog 不誤判逾時/不刪新 loading
       if (!this.flashPopupLoading.has(id)) return;
       if (this.textures.exists(key)) { finish(true); return; }
-      this.flashPopupFailed.set(id, this.mainFrame);
+      flashPopupFailedAt.set(id, performance.now());
       console.warn(`[GameScene] Flash popup 圖集載入逾時，已略過並使用 fallback：${key}`);
       finish(false);
     }, true);
@@ -4654,7 +4675,7 @@ export class GameScene extends Phaser.Scene {
   /** popup 圖集入 cache 後：非 wanted 者移除保峰值；彈窗已開且正
    * 顯示靜圖 fallback 者立即換上動畫（自第 1 幀播） */
   private onPopupFlashReady(id: string, key: string): void {
-    this.flashPopupFailed.delete(id); // stall 後遲到完成不留失敗記憶
+    flashPopupFailedAt.delete(id); // stall 後遲到完成不留失敗記憶
     // addtexture 可能在離場（Menu）期間觸發：欄位為上一場殘值，
     // 不在此移除/接力載入，回 Game 後 ensurePopupFlash 會處理
     if (!this.scene.isActive()) return;
@@ -4816,6 +4837,19 @@ export class GameScene extends Phaser.Scene {
 
   /** 套用外部清檔/他分頁推進 resync（大廳閒置與 Boss 門觸碰共用）；
    * 回傳 stage 是否翻轉（翻轉時已 loadMap 傳送回起點）。無 pending 回 false。 */
+  /** 變身中同血統推進套用（第125輪）：peek 同 stage 時 resync 不
+   * loadMap、只就地刷新 completed/score/複合視覺，對型態/能量/影格
+   * 無副作用，可在 Boss 門/標記觸碰前強制同步；stale 血統或 stage
+   * 將翻轉回 false（呼叫端擋門/擋開窗且不吃冷卻，等變回閒置 resync） */
+  private tryTransformedResync(): boolean {
+    if (isStaleLineage()) return false;
+    if (peekDiskStage(this.stage) !== this.stage) return false;
+    if (hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
+      noteExternalProgress();
+    }
+    this.applyLobbyResync(); // 同 stage 保證不翻轉、不 loadMap
+    return true;
+  }
   private applyLobbyResync(): boolean {
     const sess = resyncAfterExternalClear(this.completed, this.score, this.stage);
     if (!sess) return false;
@@ -4837,6 +4871,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
+    this.stepLag = 0; // 防呆：fxAfter 中央減 lag 的不變量（第125輪）
     // 多分頁外部清檔/他分頁推進即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
     // 載入期間不碰複本，pending 保留、回大廳自動生效；期間 saveGame
     // 已由 SaveManager delta 模式保護）。同 stage 不 buildTerminals/loadMap，
@@ -5023,7 +5058,7 @@ export class GameScene extends Phaser.Scene {
         let animSteps = 0;
         while (this.aiClock >= 1000 / 30) { this.aiClock -= 1000 / 30; animSteps++; }
         for (let step = 0; step < animSteps; step++) {
-          this.aiStepLag = animSteps - 1 - step;
+          this.stepLag = animSteps - 1 - step;
           [...this.enemies.getChildren()].forEach((obj) => {
             const e = obj as Enemy;
             if (e.active && e.isBoss && !e.aiDead) this.bossActionOnlyStep(e);
@@ -5048,7 +5083,7 @@ export class GameScene extends Phaser.Scene {
         if (e.active && e.isBoss && !e.aiDead) this.updateBoss(e, aiSteps);
       });
       for (let step = 0; step < aiSteps; step++) {
-        this.aiStepLag = aiSteps - 1 - step;
+        this.stepLag = aiSteps - 1 - step;
         [...this.enemies.getChildren()].forEach((obj) => {
           const e = obj as Enemy;
           if (!e.active || e.isBoss) return;
@@ -5060,7 +5095,7 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
-    this.aiStepLag = 0; // 碰撞期 damageEnemy 直呼 startEnemyHit 不 backdate
+    this.stepLag = 0; // AI 後歸零，碰撞步另設（下）；fxQueue drain 期間恆 0
     // 投射物+碰撞單一步進逐幀交錯（1_158.ls:465-468 updateProjectiles
     // 後 updateCollisions）：popup/載入畫面/transformKey 全凍結；
     // INTRO/COUNTDOWN（inputLocked）投射物只移動、collisions 不跑；
@@ -5069,14 +5104,20 @@ export class GameScene extends Phaser.Scene {
       this.projClock = this.feedDiscard(this.projClock, delta); // 恆餵丟步保相位
     } else {
       const collideRun = !this.inputLocked() || this.settlePhase || this.player.hp <= 0;
-        this.projClock = this.capAcc(this.projClock + delta);
-      while (this.projClock >= 1000 / 30) {
+      this.projClock = this.capAcc(this.projClock + delta);
+      // 先算本批步數供 stepLag（第125輪）：碰撞步同步排程（pickupBlink/
+      // burst/damageBreakable/pendingDue）截止 backdate 至邏輯幀；
+      // 逐歩扣 clock，popup break 餘數保留語意不變
+      const projSteps = Math.floor(this.projClock / (1000 / 30));
+      for (let step = 0; step < projSteps; step++) {
         this.projClock -= 1000 / 30;
+        this.stepLag = projSteps - 1 - step;
         this.markerUpdate(); // updateObjects（1_158.ls:459）：開窗當步碰撞照跑
         this.updateProjectiles();
         if (collideRun) this.updateCollisions();
         if (this.popupAlien) break; // 之後 popup 分支全凍結（餘數保留）
       }
+      this.stepLag = 0; // 碰撞後歸零：transform/HUD/fx drain 期間恆 0
     }
 
     // transform HUD 域（原版 HUD.update + 能量檢查在 collisions 後，
@@ -5242,7 +5283,7 @@ export class GameScene extends Phaser.Scene {
    */
   private initEnemyAI(e: Enemy): void {
     e.aiState = 'idle';
-    e.aiLastChoiceAt = this.gameFrame;
+    e.aiLastChoiceAt = this.gameFrame - this.stepLag; // 批次補步 backdate（第125輪）；串流生成 stepLag=0 不變
     e.aiChoiceDelay = Phaser.Math.Between(1, 22) + 2;
     e.aiPath = newNavPath();
     e.aiPathFindDelay = 0;
@@ -5261,7 +5302,7 @@ export class GameScene extends Phaser.Scene {
 
   private aiSetState(e: Enemy, state: NonNullable<Enemy['aiState']>): void {
     e.aiState = state;
-    e.aiLastChoiceAt = this.gameFrame;
+    e.aiLastChoiceAt = this.gameFrame - this.stepLag; // 批次補步 backdate（第125輪）；串流生成 stepLag=0 不變
   }
 
   private aiStartIdle(e: Enemy): void {
@@ -5424,7 +5465,7 @@ export class GameScene extends Phaser.Scene {
       : kind === 'flyingmechbot' ? 10
       : kind === 'mechbot' ? 15
       : kind === 'minion1' ? 6 : 8;
-    e.aiBusyUntil = this.fxFrame + durFrames - this.aiStepLag; // 影格由 updateEnemyAnim 依 attack 序列呈現
+    e.aiBusyUntil = this.fxFrame + durFrames - this.stepLag; // 影格由 updateEnemyAnim 依 attack 序列呈現
     if (e.charRange > 100) {
       const spec = kind === 'minion2'
         ? { fires: [9], offset: 60, z: 56, sfx: 'b10_laser3', vol: 1 }
@@ -5432,7 +5473,7 @@ export class GameScene extends Phaser.Scene {
           ? { fires: [7], offset: 74, z: 48, sfx: 'b10_laser1', vol: 0.6 }
           : { fires: [7, 13], offset: 74, z: 48, sfx: 'b10_laser1', vol: 0.6 };
       spec.fires.forEach((fireAge) => {
-        this.fxAfter(fireAge - 2 - this.aiStepLag, () => { // burst age=fireAge-1，距 age1 再 -1
+        this.fxAfter(fireAge - 2, () => { // burst age=fireAge-1，距 age1 再 -1
           if (!e.active || e.aiDead || e.getData('attackToken') !== atkToken) return;
           this.moveByChar(e, dir * -5, 0, this.enemyMask(e)); // 後座 moveBy(-5*Dir)
           // class_Effect_EnemyBulletAttackBurst（1_372.ls）：enemy_bullet_01~04、blend 60
@@ -5443,7 +5484,7 @@ export class GameScene extends Phaser.Scene {
             e.x + dir * (spec.offset - 4) + 5 * dir, e.y - spec.z, dir < 0, 0.6, e.y);
           if (this.cache.audio.exists(spec.sfx)) audioMgr(this).playSound(spec.sfx, (spec.vol) * 100, PRI.LOW);
         });
-        this.fxAfter(fireAge - 1 - this.aiStepLag, () => { // 子彈 age=fireAge
+        this.fxAfter(fireAge - 1, () => { // 子彈 age=fireAge
           if (!e.active || e.aiDead || e.getData('attackToken') !== atkToken) return;
           this.moveByChar(e, dir * 5, 0, this.enemyMask(e));
           const key = this.textures.exists('enemy_bullet_05') ? 'enemy_bullet_05'
@@ -5489,7 +5530,7 @@ export class GameScene extends Phaser.Scene {
       if (this.cache.audio.exists('zap_01')) audioMgr(this).playSound('zap_01', (0.6) * 100, PRI.LOW);
       const amp = kind === 'largebugbot' ? 5 : 2;
       for (let age = 1; age <= 8; age++) {
-        this.fxAfter(age - 1 - this.aiStepLag, () => {
+        this.fxAfter(age - 1, () => {
           // 抖動在 attack action update 內（1_210/1_215/1_220.ls），HIT 優先權
           // 3>2 中斷後即停（attackToken 遞增，見 damageEnemy）
           if (e.active && !e.aiDead && e.getData('attackToken') === atkToken) {
@@ -5636,7 +5677,7 @@ export class GameScene extends Phaser.Scene {
   private initBossAI(e: Enemy): void {
     e.bossState = 'idle';
     e.bossAge = 0;
-    e.bossLastChoiceAt = this.gameFrame;
+    e.bossLastChoiceAt = this.gameFrame - this.stepLag; // 同上
     e.bossChoiceDelay = Phaser.Math.Between(3, 24); // random(22)+2，Lingo random 回 1..n
   }
 
@@ -5668,7 +5709,7 @@ export class GameScene extends Phaser.Scene {
     if (e.getData('pendingSpawn')) { e.setData('pendingSpawn', false); e.setVisible(true); }
     if (!e.bossState) this.initBossAI(e);
     for (let step = 0; step < aiSteps && e.active; step++) {
-      this.aiStepLag = aiSteps - 1 - step;
+      this.stepLag = aiSteps - 1 - step;
       this.consumeEnemyPending(e);
       if (e.active && !e.aiDead) this.bossFrame(e);
     }
@@ -5677,7 +5718,7 @@ export class GameScene extends Phaser.Scene {
   private bossSetState(e: Enemy, state: string): void {
     e.bossState = state;
     e.bossAge = 0;
-    e.bossLastChoiceAt = this.gameFrame; // setState（1_64.ls:60-63）
+    e.bossLastChoiceAt = this.gameFrame - this.stepLag; // 同上 // setState（1_64.ls:60-63）
     (e.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0);
   }
 
@@ -5930,7 +5971,7 @@ export class GameScene extends Phaser.Scene {
             this.trackEffect(bullet);
             track.forEach(([tx, tz], i) => {
               if (i === 0) return;
-              this.fxAfter(i - this.aiStepLag, () => {
+              this.fxAfter(i, () => {
                 if (!bullet.active) return;
                 bullet.setPosition(bx + d * tx, by - 1 - tz);
                 if (bullet.texture.key !== bulletKey
@@ -5940,11 +5981,11 @@ export class GameScene extends Phaser.Scene {
                 }
               });
             });
-            this.fxAfter(track.length - this.aiStepLag, () => bullet.destroy());
+            this.fxAfter(track.length, () => bullet.destroy());
           }
           // 獨立 effect：同幀 age1，splash 在生成後 splashAge-1 幀；
           // 與 Boss 生死無關（1_378~386.ls）
-          this.fxAfter(splashAge - 1 - this.aiStepLag, () => {
+          this.fxAfter(splashAge - 1, () => {
             // class_Effect_BossLaserExplosion（1_348.ls）：boss_burst_01~07、
             // pos=落點 p、posZ0；圖未填入 explosionFlash 占位
             if (this.textures.exists('boss_burst_01') || isBootPendingActive('boss_burst_01')) {
@@ -7409,7 +7450,7 @@ export class GameScene extends Phaser.Scene {
     if (!this.isUnlocked(a)) return;
     this.popupAlien = a;
     this.popupFlashFallback = null; this.popupFlashShown = false;
-    this.flashPopupFailed.delete(a.id); // 開窗即重試，不等冷卻屆滿
+    flashPopupFailedAt.delete(a.id); // 開窗即重試，不等冷卻屆滿
     if (FLASH_POPUP[a.id]) this.ensurePopupFlash(a.id);
     if (this.cache.audio.exists('b10_messaging_popup')) {
       audioMgr(this).playSound('b10_messaging_popup', 80, PRI.UNINTERRUPTIBLE); // 1_158.ls
@@ -7578,7 +7619,9 @@ export class GameScene extends Phaser.Scene {
       // 完成 id 被吞、白打一關（第123輪）。不進任務、latch 還原 idle，
       // 下一碰撞 markerUpdate 走既有 resync/擋開窗；不強制 resync 避
       // 變身中 stage 翻轉 loadMap 顧慮
-      if (accept && isStaleLineage()) {
+      if (accept && (isStaleLineage()
+        || (peekDiskStage(this.stage) !== this.stage
+          && hasUnincorporatedProgress(this.completed, this.score, this.stage)))) { // 彈窗期 stage 翻轉同理（第125輪）
         const l = this.markerLatch.get(a.id);
         if (l) l.state = 'idle';
         return;

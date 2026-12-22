@@ -73,6 +73,7 @@ interface BootPendingFile {
   type: string; key: string; url: string; config?: unknown;
   queuedAt: number; failedAt: number;
   file?: Phaser.Loader.File; // 本 attempt queue 的 File 物件（loaderror 身分判定）
+  queuedScene?: Phaser.Scene; // queue 該 attempt 的場景（跨場景 shutdown 判定，第125輪）
 }
 export const bootPending: BootPendingFile[] = [];
 
@@ -171,8 +172,27 @@ export function drainBootPending(scene: Phaser.Scene): void {
   }
   let queued = false;
   for (const f of bootPending) {
-    if (f.queuedAt && now - f.queuedAt <= 25000) continue;
     if (f.failedAt && now - f.failedAt <= 25000) continue;
+    if (f.queuedAt && now - f.queuedAt <= 25000) {
+      // 同場景 attempt 還在下載：寬限跳過。跨場景（第125輪）：上一場景
+      // LoaderPlugin.shutdown 清 list/inflight/queue+listener 但不 abort
+      // XHR——list 檔永不啟動必死、inflight error handler 已被清，
+      // 原一律擋滿 25 秒（Menu drain 上千檔快速進 Game 時全占位）。
+      // 依 File.state 分流（phaser loader/const.js）
+      if (!f.queuedScene || f.queuedScene === scene) continue;
+      const st = f.file?.state;
+      if (st === 13 || st === 16) { // FILE_FAILED/FILE_ERRORED：補寫冷卻不重打
+        f.failedAt = now; f.queuedAt = 0; f.file = undefined; f.queuedScene = undefined;
+        continue;
+      }
+      if (st === 12 || st === 14) continue; // LOADED/PROCESSING 解碼中：等入 cache prune
+      if (st === 11 && f.file) { // LOADING：殺舊 XHR 再立即 re-queue 防重複下載
+        f.file.resetXHR();
+        try { f.file.xhrLoader?.abort(); } catch { /* 已完成 */ }
+      }
+      // FILE_PENDING(10)/無 file：已死（或 ensure 並行者由下方 preExisting
+      // 身分判定接管），落入立即 re-queue
+    }
     // 同 key 已被 ensure 排入且已進 queue 階段（下載完處理中）時，
     // Phaser keyExists 靜默丟棄 drain 新檔、queuedLoaderFile 找到的是
     // ensure 的 File；誤登記 f.file 會在該檔 error 時誤標 failedAt
@@ -203,6 +223,7 @@ export function drainBootPending(scene: Phaser.Scene): void {
     // 不誤標，靠 queuedAt 25 秒 recheck（ensure 成功 prune、失敗接管）；
     // preExisting 在 list/inflight 者已被 evict、新檔必為不同物件
     f.file = q && q !== preExisting ? q : undefined;
+    f.queuedScene = scene;
     f.queuedAt = now;
     queued = true;
   }
@@ -221,7 +242,7 @@ export function drainBootPending(scene: Phaser.Scene): void {
       // 清 queuedAt（重試延後或重複 queue 解碼），ensure 類同 key
       // 檔案 error 亦誤標 bootPending 條目（第115輪）
       const f = bootPending.find((p) => p.file === file);
-      if (f) { f.failedAt = performance.now(); f.queuedAt = 0; f.file = undefined; }
+      if (f) { f.failedAt = performance.now(); f.queuedAt = 0; f.file = undefined; f.queuedScene = undefined; }
     });
   }
   scene.load.start(); // 載入中呼叫為 no-op，queue 會接續處理新檔
@@ -313,7 +334,11 @@ export class BootScene extends Phaser.Scene {
             if (typeof f.url !== 'string') continue;
             bootPending.push({ type: f.type, key: f.key, url: f.url,
               config: f.config, queuedAt: setName === 'list' ? 0 : now,
-              failedAt: 0 });
+              failedAt: 0,
+              // 跨場景分流用（第125輪）：inflight/queue 檔記 File+場景，
+              // Menu drain 可依 state 立即 re-queue/補冷卻；list 檔必死
+              // queuedAt=0 本就立即 re-queue，不記
+              ...(setName === 'list' ? {} : { file: f, queuedScene: this }) });
           }
         }
         (this.load as unknown as { loadComplete(): void }).loadComplete();

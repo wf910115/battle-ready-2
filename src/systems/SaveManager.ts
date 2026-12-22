@@ -353,6 +353,24 @@ export function hasUnincorporatedProgress(
 /** WIN 跳過自動清檔（磁碟有未併入推進）後補設 progress 旗標：
  * storage 事件漏接/bfcache 還原時旗標可能缺席，shutdown syncSession
  * 無 pending 可走 resync、會把本地清零複本寫回 session（第108輪） */
+/**
+ * 唯讀預覽 progress resync 後的有效 stage（第125輪）：不改 baseline/
+ * 旗標/session（不可呼叫 loadSessionFromDisk）。磁碟 stage2 須十位
+ * 全滿才算數（孤兒 guard 同 loadSessionFromDisk，唯讀不自癒刪除）；
+ * 回 max(disk, local)——resync progress 模式取 max，本地 stage2 因
+ * saveStage quota 未寫入時不翻轉、視為同 stage。變身中同 stage
+ * resync 不 loadMap 可安全套用，翻轉則須等變回。
+ */
+export function peekDiskStage(localStage: 1 | 2): 1 | 2 {
+  let disk: 1 | 2 = 1;
+  try {
+    if (localStorage.getItem(STAGE_KEY) === '2') {
+      const saved = loadSave();
+      if (saved && SAVE_HERO_IDS.every((id) => saved.completed.has(id))) disk = 2;
+    }
+  } catch { /* 讀取失敗視為 stage1，保守延後 */ }
+  return Math.max(disk, localStage) as 1 | 2;
+}
 export function noteExternalProgress(): void {
   externalProgressPending = true;
 }
