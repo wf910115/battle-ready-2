@@ -722,6 +722,7 @@ export class GameScene extends Phaser.Scene {
     mapInFlight.set(key, performance.now());
     const onAdd = (): void => {
       mapInFlight.delete(key);
+      mapFailedAt.delete(key); // 入 cache 即清舊冷卻，跨關淘汰後回來不被擋（第139輪）
       this.lateAddCleanup.delete(key);
       // 紋理經 drainBootPending 等其他路徑先入 cache、本 queue 檔案
       // 後到才 error 時，onErr 會誤寫 mapFailedAt 冷卻（圖被跨關淘汰
@@ -7616,7 +7617,7 @@ export class GameScene extends Phaser.Scene {
    * 預設 selectionIndex=2（ACCEPT）；Space 確認、Esc 取消。
    * anim_in/out filmLoop 幀序已解析（filmloop-frames.md，各 10f 不循環、停在空幀）：
    * screenOverlay 全程可見（FG+2），INFO 第 5 幀出現後 anim_in 繼續播完；
-   * mission_popup_animations（flash）已抽幀接線（flashAnims.ts，十位英雄各 180f）。
+   * mission_popup_animations（flash）已抽幀接線（flashAnims.ts，原各 180f、尾段截文字講完幀現行 173/174f）。
    */
   private openMissionPopup(a: AlienDef): void {
     if (this.popupAlien || this.mission || this.inBossLevel) return; // latch 已由 markerUpdate 判定（1_113.ls）
@@ -7670,7 +7671,7 @@ export class GameScene extends Phaser.Scene {
         // fallthrough 至 popupBtn/bracket 段
       } else {
       // animOverlay (300,136)：mission_popup_animations Flash（495x220，reg (247,110)）
-      // INFO 第 2 幀 goToFrame(英雄 label) + play，180f 循環播放（2026-12-22 用戶要求 loop）；
+      // INFO 第 2 幀 goToFrame(英雄 label) + play，173/174f 循環播放（原 180f 尾段截文字講完幀，2026-12-22 用戶要求 loop）；
       // 圖集缺檔 fallback 英雄圖原尺寸
       const [ax, ay] = this.ui(300, 136);
       this.popupObjs = this.popupObjs.filter((o) => {

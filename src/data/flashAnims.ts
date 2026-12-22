@@ -2,7 +2,7 @@
  * Flash member 抽幀資料（2026-12-20 以 FFDec 渲染原版 SWF 逐幀匯出）。
  * 來源：gui cast intro_anim=2_46.swf（70f，末幀 stop）、ben_loading=2_53.swf
  * （175f，label 01~07 每段 25f，無 stop 循環）、win_screen=2_54.swf（23f，末幀 stop）；
- * hud cast mission_popup_animations=3_183.swf（1990f，十位英雄 label 各 180f，
+ * hud cast mission_popup_animations=3_183.swf（1990f，十位英雄 label 原各 180f、尾段截在文字講完幀現行 173/174f loop，
  * 段末 stop；label 順序 diamondhead/fourarms/ghostfreak/greymatter/heatblast/
  * ripjaws/stinkfly/upgrade/wildmutt/xlr8，起始幀 1/182/363/544/725/906/1087/1268/1449/1630）。
  * 圖集：public/assets/flash/<name>.webp（原尺寸幀、去重後格狀排列，WebP q80），

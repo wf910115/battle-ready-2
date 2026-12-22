@@ -44,8 +44,13 @@ export function ensureAudioFile(scene: Phaser.Scene, key: string): void {
   if (!AUDIO_KEYS.has(key) || scene.cache.audio.exists(key)) return;
   const prev = inFlight.get(key);
   if (prev && performance.now() - prev.at <= STALL_MS) {
-    const deadPending = prev.scene !== scene
-      && (!prev.file || prev.file.state === 10); // FILE_PENDING：未啟動即離場已死
+    // FILE_PENDING 且不在目前 loader 集合中即已死，不分場景身分：
+    // 場景為單例重用，經 Menu 再進同一 Game 時 prev.scene===scene，
+    // 只認換場景會擋重試滿 25 秒（BGM 靜音/pending 窗遺失，第139輪）；
+    // 仍在 list 排隊者 queuedLoaderFile 回傳 prev.file 不誤接管
+    const deadPending = (prev.file?.state === 10
+        && queuedLoaderFile(scene.load, 'audio', key) !== prev.file)
+      || (!prev.file && prev.scene !== scene);
     if (!deadPending) return;
     // 接管：off 舊場景 attempt 的 listener（其 loader 已 shutdown，
     // off 無害），下方以本場景重新 queue
