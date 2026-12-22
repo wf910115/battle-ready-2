@@ -513,6 +513,7 @@ export class MenuScene extends Phaser.Scene {
         const clearOutside = (p: Phaser.Input.Pointer) => {
           if (!hit.getBounds().contains(p.x, p.y)) {
             suppressRollover = false;
+            this.input.setDefaultCursor('default'); // 先移出不觸發 pointerout，手型游標須在此還原（第149輪）
             this.input.off('pointermove', clearOutside);
           }
         };
@@ -710,6 +711,7 @@ export class MenuScene extends Phaser.Scene {
       const clearOutside = (p: Phaser.Input.Pointer) => {
         if (!b.getBounds().contains(p.x, p.y)) {
           suppressRollover = false;
+          this.input.setDefaultCursor('default'); // 先移出不觸發 pointerout，手型游標須在此還原（第149輪）
           this.input.off('pointermove', clearOutside);
         }
       };

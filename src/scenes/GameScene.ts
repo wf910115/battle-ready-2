@@ -2314,6 +2314,7 @@ export class GameScene extends Phaser.Scene {
       const clearOutside = (p: Phaser.Input.Pointer) => {
         if (!btn.getBounds().contains(p.x, p.y)) {
           suppressRollover = false;
+          this.input.setDefaultCursor('default'); // 先移出不觸發 pointerout，手型游標須在此還原（第149輪）
           this.input.off('pointermove', clearOutside);
         }
       };
@@ -7687,6 +7688,7 @@ export class GameScene extends Phaser.Scene {
   private playPopupScreenAnim(
     screen: Phaser.GameObjects.Image,
     seq: ReadonlyArray<readonly [string, number] | null>,
+    startOffset = 0, // 事件建立（confirmPopup）：首幀錨定下一主幀才上畫面（第149輪，同第148輪 anchorNextFrame）
   ): void {
     // setMember 重播語意：新序列使舊序列的未到幀失效
     const token = ((screen.getData('popupAnimToken') as number) ?? 0) + 1;
@@ -7700,8 +7702,8 @@ export class GameScene extends Phaser.Scene {
         screen.setVisible(true).setTexture(frame[0]).setAlpha(frame[1])
           .setOrigin(259 / screen.width, regY / screen.height);
       };
-      if (i === 0) apply();
-      else this.afterMainFrames(i, apply, true, true); // filmLoop main 域（1_114.ls）；noBackdate 逐幀必畫（第144輪）
+      if (i === 0 && startOffset === 0) apply();
+      else this.afterMainFrames(i + startOffset, apply, true, true); // filmLoop main 域（1_114.ls）；noBackdate 逐幀必畫（第144輪）
     });
   }
 
@@ -7805,6 +7807,15 @@ export class GameScene extends Phaser.Scene {
         const ptr = this.input.activePointer;
         if (ptr && b.getBounds().contains(ptr.x, ptr.y)) {
           this.input.setDefaultCursor('pointer');
+          // 先移出不觸發 pointerout（不在 _over 內）：pointermove 監看還原游標（第149輪）
+          const clearOutside = (p: Phaser.Input.Pointer) => {
+            if (!b.getBounds().contains(p.x, p.y)) {
+              this.input.setDefaultCursor('default');
+              this.input.off('pointermove', clearOutside);
+            }
+          };
+          this.input.on('pointermove', clearOutside);
+          b.once('destroy', () => this.input.off('pointermove', clearOutside));
           b.once('pointerout', () => this.input.setDefaultCursor('default'));
           b.once('destroy', () => this.input.setDefaultCursor('default'));
         }
@@ -7874,13 +7885,14 @@ export class GameScene extends Phaser.Scene {
     const screen = this.popupObjs.find(
       (o) => o instanceof Phaser.GameObjects.Image && o.getData('popupScreen'),
     ) as Phaser.GameObjects.Image | undefined;
-    if (screen) { screen.setDepth(10503); this.playPopupScreenAnim(screen, POPUP_ANIM_OUT); }
-    // 第 4 幀隱藏 bg/anim/按鈕/bracket（screenOverlay 不隱藏，照 1_114.ls）
-    this.afterMainFrames(4, () => {
+    if (screen) { screen.setDepth(10503); this.playPopupScreenAnim(screen, POPUP_ANIM_OUT, 1); } // confirm 為事件呼叫：第0幀立即套用會在 render 前被第1幀覆寫、從未上畫面（第149輪）
+    // 動畫第 4 幀隱藏 bg/anim/按鈕/bracket（screenOverlay 不隱藏，照 1_114.ls；
+    // 首幀錨定下一主幀，排程 +1 對齊動畫幀序，第149輪）
+    this.afterMainFrames(5, () => {
       this.popupObjs.forEach((o) => { if (o !== screen) (o as Phaser.GameObjects.Image).setVisible?.(false); });
     });
-    // 第 30 幀：accepted 才 startMission，done=1（密技跳關 changeLevel 後取消）
-    this.afterMainFrames(30, () => {
+    // 首幀後第 30 幀：accepted 才 startMission，done=1（密技跳關 changeLevel 後取消；+1 同上）
+    this.afterMainFrames(31, () => {
       this.closeMissionPopup();
       // 彈窗停留期間他分頁清檔（開窗前 resync 已跑完、血統其後才變）：
       // accept 進任務完成時 saveGame delta 以 stale baseline 計，該英雄
