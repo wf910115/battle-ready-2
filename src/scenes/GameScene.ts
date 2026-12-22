@@ -484,6 +484,15 @@ export class GameScene extends Phaser.Scene {
   // HUD 域與 gameFrame 凍結條件逐字相同（1_158.ls popup/載入停、CHANGE_LEVEL 照跑）
   private msgState: { startFrame: number; applied: number; apply: (frame: number) => void;
     name: string; topKey: string; bottomKey: string } | null = null;
+  // 橫幅音效遲到待補播（Boot stall drain 期間 cache 缺席）：橫幅圖已可
+  // 遲到升級，音效原直接遺失；expireFrame=gameFrame+橫幅總幀，過期
+  // 清除不孤兒補播。cache 存在但聲道全滿照原版丟棄、不登記重試
+  private pendingBannerSfx: { key: string; vol: number; expireFrame: number } | null = null;
+  // 批次補步 lag（第121輪）：updateFxQueue 先把 fxFrame 推至批次末，
+  // AI 才逐歩跑；步 step 啟動的 hit/attack fx 截止須 backdate
+  // lag=steps-1-step，否則 animAge 已前進、busy/發射晚 lag 幀。
+  // 僅 AI 迴圈內有效，迴圈後歸零（碰撞期 damageEnemy 直呼 lag=0）
+  private aiStepLag = 0;
   // allFade 單一 allFadeDelta 覆寫（1_73.ls），同以 gameFrame 索引步進
   private allFade: { startFrame: number; frames: number; toBlack: boolean } | null = null;
   /** 原版狀態機鎖輸入（INTRO/COUNTDOWN/MISSION_COMPLETE 等，class_Game 1_158.ls） */
@@ -1743,6 +1752,7 @@ export class GameScene extends Phaser.Scene {
 
   /** 訊息橫幅銷毀（HUD 隨 Game 銷毀，1_158.ls:207,425-432）：不殘留到下一關/畫面 */
   private clearHudMessage(): void {
+    this.pendingBannerSfx = null; // 換橫幅/換關不孤兒補播舊音效
     this.msgState = null;
     this.msgTop?.destroy(); this.msgTop = null;
     this.msgBottom?.destroy(); this.msgBottom = null;
@@ -3592,12 +3602,12 @@ export class GameScene extends Phaser.Scene {
       (e.body as Phaser.Physics.Arcade.Body).enable = false;
       // 死亡動作 age1 foreColor=0 黑剪影、age2=255（1_58/1_206/1_211 等）
       e.setTintFill(0x000000);
-      this.fxAfter(1, () => { if (e.active) e.clearTint(); });
+      this.fxAfter(1 - this.aiStepLag, () => { if (e.active) e.clearTint(); });
       const kind = e.getData('kind') as string;
       const isMinion = kind === 'minion1' || kind === 'minion2';
       const sfx = isMinion ? 'bot_electriczap'
         : kind === 'bugbot' || kind === 'nosebot' ? 'b10_explosion1' : 'b10_explosion4';
-      this.fxAfter((isMinion ? 10 : 13) - 1, () => { // age N 距 age1 為 N-1 幀
+      this.fxAfter((isMinion ? 10 : 13) - 1 - this.aiStepLag, () => { // age N 距 age1 為 N-1 幀
         if (e.active && this.cache.audio.exists(sfx)) { // 換關後不補播（同爆炸特效守衛）
           audioMgr(this).playSound(sfx, (isMinion ? 0.5 : 0.8) * 100, PRI.LOW);
         }
@@ -3609,7 +3619,7 @@ export class GameScene extends Phaser.Scene {
           this.playExplosion(small ? 'smallRobot' : 'bigRobot', e.x, e.y, small ? 20 : 40, e.flipX);
         }
       });
-      this.fxAfter(isMinion ? 30 : 15, () => e.destroy());
+      this.fxAfter((isMinion ? 30 : 15) - this.aiStepLag, () => e.destroy());
       return;
     }
     // Boss HIT 重入以 bossState 為準（latch 保證同段 HIT 只擲一次 angry、
@@ -3637,11 +3647,11 @@ export class GameScene extends Phaser.Scene {
     // （waiting 嚴格大於 aiBusyUntil=+4 於第 5 幀釋放）；age1 foreColor=0
     e.aiWasHit = true;
     e.setData('animBusyAction', 'hit');
-    e.aiBusyUntil = this.fxFrame + 4;
+    e.aiBusyUntil = this.fxFrame + 4 - this.aiStepLag;
     e.setTintFill(0x000000);
-    this.fxAfter(1, () => { if (e.active) e.clearTint(); });
+    this.fxAfter(1 - this.aiStepLag, () => { if (e.active) e.clearTint(); });
     for (let i = 0; i < 4; i++) {
-      this.fxAfter(i, () => {
+      this.fxAfter(i - this.aiStepLag, () => {
         // moveBy(-10*Dir) 用當下 Dir（hit 全系列）：hit 中反側再受擊只面向，
         // 剩餘後退步反向，不捕捉首次 dir
         if (e.active && !e.aiDead) this.moveByChar(e, -10 * (e.flipX ? -1 : 1), 0, this.enemyMask(e));
@@ -3931,8 +3941,13 @@ export class GameScene extends Phaser.Scene {
     // 就地換真圖（同 allFade 缺圖登記補建）；播完物件銷毀不復活舊訊息
     this.ensureBlankTexture();
     this.clearHudMessage();
-    if (sound && this.cache.audio.exists('b10_miss_window')) {
-      audioMgr(this).playSound('b10_miss_window', (0.8) * 100, PRI.LOW);
+    if (sound) {
+      if (this.cache.audio.exists('b10_miss_window')) {
+        audioMgr(this).playSound('b10_miss_window', (0.8) * 100, PRI.LOW);
+      } else {
+        this.pendingBannerSfx = { key: 'b10_miss_window', vol: (0.8) * 100,
+          expireFrame: this.gameFrame + (name === 'go' ? 35 : durFrames) };
+      }
     }
     const isGo = name === 'go';
     const total = isGo ? 35 : durFrames;
@@ -4062,6 +4077,9 @@ export class GameScene extends Phaser.Scene {
       this.showHudMessage('go', 35, false);
       if (this.cache.audio.exists('b10_big_success')) {
         audioMgr(this).playSound('b10_big_success', (0.8) * 100, PRI.LOW);
+      } else {
+        this.pendingBannerSfx = { key: 'b10_big_success', vol: (0.8) * 100,
+          expireFrame: this.gameFrame + 35 };
       }
     });
   }
@@ -4388,7 +4406,24 @@ export class GameScene extends Phaser.Scene {
     if (openId && !this.popupAlien && !this.mission && !this.inBossLevel
       && !this.player.busy && !this.transform.busy && !this.inputLocked()
       && !this.pendingPlayerAction && this.player.hp > 0) {
-      const a = this.stageAliens().find((al) => al.id === openId);
+      // 外部清檔/他分頁推進後走動觸標記（閒置閘門不套 resync）：
+      // 比照 Boss 門開窗前強制同步，否則重打舊複本已完成任務時
+      // startMission saveGame 的 delta 只疊新增 id、baseline 推進後
+      // 該完成紀錄永遠不在 delta 內，結算回大廳被 resync 吞掉。
+      // 變身中不強制（型態與新 stage 不一致），stale 血統擋開窗、
+      // latch 還原 idle，變回並 resync 後站著不動即可重開；
+      // stage 翻轉已 loadMap 傳送回起點，本幀不開窗
+      let blocked = false;
+      if (this.transform.transformed || this.player.form) {
+        blocked = isStaleLineage();
+      } else {
+        if (hasUnincorporatedProgress(this.completed, this.score, this.stage)) {
+          noteExternalProgress();
+        }
+        blocked = this.applyLobbyResync();
+      }
+      const a = blocked ? undefined
+        : this.stageAliens().find((al) => al.id === openId);
       if (a) this.openMissionPopup(a);
       else { const l = this.markerLatch.get(openId); if (l) l.state = 'idle'; }
     } else if (openId) {
@@ -4802,6 +4837,16 @@ export class GameScene extends Phaser.Scene {
       // ticker 下一 main 幀才首步，不與同 tick 事件搶序）
       [...this.mainTickers].forEach((cb) => cb());
       audioMgr(this).stepFrame();
+      // 橫幅音效遲到補播：cache 到達且橫幅未播完才補，過期清除
+      if (this.pendingBannerSfx) {
+        if (this.gameFrame > this.pendingBannerSfx.expireFrame) {
+          this.pendingBannerSfx = null;
+        } else if (this.cache.audio.exists(this.pendingBannerSfx.key)) {
+          audioMgr(this).playSound(this.pendingBannerSfx.key,
+            this.pendingBannerSfx.vol, PRI.LOW);
+          this.pendingBannerSfx = null;
+        }
+      }
       // BGM 音檔遲到補播：pending 且 cache 已有該曲才播（toggle 關閉已清 pending，不違反關音樂）
       if (this.bgmPending && this.bgmKey) {
         if (this.cache.audio.exists(this.bgmKey)) {
@@ -4919,6 +4964,7 @@ export class GameScene extends Phaser.Scene {
         let animSteps = 0;
         while (this.aiClock >= 1000 / 30) { this.aiClock -= 1000 / 30; animSteps++; }
         for (let step = 0; step < animSteps; step++) {
+          this.aiStepLag = animSteps - 1 - step;
           [...this.enemies.getChildren()].forEach((obj) => {
             const e = obj as Enemy;
             if (e.active && e.isBoss && !e.aiDead) this.bossActionOnlyStep(e);
@@ -4943,6 +4989,7 @@ export class GameScene extends Phaser.Scene {
         if (e.active && e.isBoss && !e.aiDead) this.updateBoss(e, aiSteps);
       });
       for (let step = 0; step < aiSteps; step++) {
+        this.aiStepLag = aiSteps - 1 - step;
         [...this.enemies.getChildren()].forEach((obj) => {
           const e = obj as Enemy;
           if (!e.active || e.isBoss) return;
@@ -4954,6 +5001,7 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
+    this.aiStepLag = 0; // 碰撞期 damageEnemy 直呼 startEnemyHit 不 backdate
     // 投射物+碰撞單一步進逐幀交錯（1_158.ls:465-468 updateProjectiles
     // 後 updateCollisions）：popup/載入畫面/transformKey 全凍結；
     // INTRO/COUNTDOWN（inputLocked）投射物只移動、collisions 不跑；
@@ -5317,7 +5365,7 @@ export class GameScene extends Phaser.Scene {
       : kind === 'flyingmechbot' ? 10
       : kind === 'mechbot' ? 15
       : kind === 'minion1' ? 6 : 8;
-    e.aiBusyUntil = this.fxFrame + durFrames; // 影格由 updateEnemyAnim 依 attack 序列呈現
+    e.aiBusyUntil = this.fxFrame + durFrames - this.aiStepLag; // 影格由 updateEnemyAnim 依 attack 序列呈現
     if (e.charRange > 100) {
       const spec = kind === 'minion2'
         ? { fires: [9], offset: 60, z: 56, sfx: 'b10_laser3', vol: 1 }
@@ -5325,7 +5373,7 @@ export class GameScene extends Phaser.Scene {
           ? { fires: [7], offset: 74, z: 48, sfx: 'b10_laser1', vol: 0.6 }
           : { fires: [7, 13], offset: 74, z: 48, sfx: 'b10_laser1', vol: 0.6 };
       spec.fires.forEach((fireAge) => {
-        this.fxAfter(fireAge - 2, () => { // burst age=fireAge-1，距 age1 再 -1
+        this.fxAfter(fireAge - 2 - this.aiStepLag, () => { // burst age=fireAge-1，距 age1 再 -1
           if (!e.active || e.aiDead || e.getData('attackToken') !== atkToken) return;
           this.moveByChar(e, dir * -5, 0, this.enemyMask(e)); // 後座 moveBy(-5*Dir)
           // class_Effect_EnemyBulletAttackBurst（1_372.ls）：enemy_bullet_01~04、blend 60
@@ -5336,7 +5384,7 @@ export class GameScene extends Phaser.Scene {
             e.x + dir * (spec.offset - 4) + 5 * dir, e.y - spec.z, dir < 0, 0.6, e.y);
           if (this.cache.audio.exists(spec.sfx)) audioMgr(this).playSound(spec.sfx, (spec.vol) * 100, PRI.LOW);
         });
-        this.fxAfter(fireAge - 1, () => { // 子彈 age=fireAge
+        this.fxAfter(fireAge - 1 - this.aiStepLag, () => { // 子彈 age=fireAge
           if (!e.active || e.aiDead || e.getData('attackToken') !== atkToken) return;
           this.moveByChar(e, dir * 5, 0, this.enemyMask(e));
           const key = this.textures.exists('enemy_bullet_05') ? 'enemy_bullet_05'
@@ -5381,7 +5429,7 @@ export class GameScene extends Phaser.Scene {
       if (this.cache.audio.exists('zap_01')) audioMgr(this).playSound('zap_01', (0.6) * 100, PRI.LOW);
       const amp = kind === 'largebugbot' ? 5 : 2;
       for (let age = 1; age <= 8; age++) {
-        this.fxAfter(age - 1, () => {
+        this.fxAfter(age - 1 - this.aiStepLag, () => {
           // 抖動在 attack action update 內（1_210/1_215/1_220.ls），HIT 優先權
           // 3>2 中斷後即停（attackToken 遞增，見 damageEnemy）
           if (e.active && !e.aiDead && e.getData('attackToken') === atkToken) {
@@ -5557,6 +5605,7 @@ export class GameScene extends Phaser.Scene {
     if (e.getData('pendingSpawn')) { e.setData('pendingSpawn', false); e.setVisible(true); }
     if (!e.bossState) this.initBossAI(e);
     for (let step = 0; step < aiSteps && e.active; step++) {
+      this.aiStepLag = aiSteps - 1 - step;
       this.consumeEnemyPending(e);
       if (e.active && !e.aiDead) this.bossFrame(e);
     }
@@ -5813,15 +5862,15 @@ export class GameScene extends Phaser.Scene {
             this.trackEffect(bullet);
             track.forEach(([tx, tz], i) => {
               if (i === 0) return;
-              this.fxAfter(i, () => {
+              this.fxAfter(i - this.aiStepLag, () => {
                 if (bullet.active) bullet.setPosition(bx + d * tx, by - 1 - tz);
               });
             });
-            this.fxAfter(track.length, () => bullet.destroy());
+            this.fxAfter(track.length - this.aiStepLag, () => bullet.destroy());
           }
           // 獨立 effect：同幀 age1，splash 在生成後 splashAge-1 幀；
           // 與 Boss 生死無關（1_378~386.ls）
-          this.fxAfter(splashAge - 1, () => {
+          this.fxAfter(splashAge - 1 - this.aiStepLag, () => {
             // class_Effect_BossLaserExplosion（1_348.ls）：boss_burst_01~07、
             // pos=落點 p、posZ0；圖未填入 explosionFlash 占位
             if (this.textures.exists('boss_burst_01')) {
