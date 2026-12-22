@@ -144,7 +144,7 @@ export function playFlashAnim(
 
 /** 彈窗中間文字首次完整的主幀位置（講完停住覆蓋時機） */
 export const POPUP_TEXT_FREEZE_AT: Record<string, number> = {
-  diamondhead: 179, fourarms: 179, ghostfreak: 179, greymatter: 179,
-  heatblast: 179, ripjaw: 179, stinkfly: 179, upgrade: 179,
-  wildmutt: 179, xlr8: 179,
+  diamondhead: 145, fourarms: 145, ghostfreak: 165, greymatter: 145,
+  heatblast: 165, ripjaw: 150, stinkfly: 165, upgrade: 145,
+  wildmutt: 175, xlr8: 175,
 };
