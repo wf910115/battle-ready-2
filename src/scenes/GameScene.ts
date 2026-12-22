@@ -152,7 +152,7 @@ interface Enemy extends Phaser.Physics.Arcade.Sprite {
   aiPathFindDelay?: number;
   aiGoalX?: number;
   aiGoalY?: number;
-  aiBusyUntil?: number; // gameFrame：攻擊/受擊 action 結束幀
+  aiBusyUntil?: number; // fxFrame：攻擊/受擊 action 結束幀（與 fxQueue 排程同凍結，輪盤按住不先過期）
   aiWasHit?: boolean; // prevAction = ACTION_HIT -> rebound delay
   aiDead?: boolean;
   /** action 影格動畫（actionSequences.ts；影格未填入走占位狀態圖） */
@@ -482,7 +482,8 @@ export class GameScene extends Phaser.Scene {
   private msgFlash: Phaser.GameObjects.Image | null = null;
   // 訊息橫幅 gameFrame 索引式（_messageStartFrame=gameFrame，1_320.ls）：
   // HUD 域與 gameFrame 凍結條件逐字相同（1_158.ls popup/載入停、CHANGE_LEVEL 照跑）
-  private msgState: { startFrame: number; applied: number; apply: (frame: number) => void } | null = null;
+  private msgState: { startFrame: number; applied: number; apply: (frame: number) => void;
+    name: string; topKey: string; bottomKey: string } | null = null;
   // allFade 單一 allFadeDelta 覆寫（1_73.ls），同以 gameFrame 索引步進
   private allFade: { startFrame: number; frames: number; toBlack: boolean } | null = null;
   /** 原版狀態機鎖輸入（INTRO/COUNTDOWN/MISSION_COMPLETE 等，class_Game 1_158.ls） */
@@ -1175,6 +1176,25 @@ export class GameScene extends Phaser.Scene {
       if (key.includes('_lite_open_')) this.transform?.refreshLiteOpen();
       this.player?.refreshExternalFrame(key); // 輪盤蹲姿影格遲到補套
       if (key === 'hud_fader_black') this.ensureAllFader(); // 淡幕物件先建好，進行中 allFade 由 updateHudTimers 套 alpha
+      // HUD 橫幅 ingame/white_flash 遲到：占位物件就地換真圖（僅 blank
+      // 占位者，go bigGO 交替期不誤貼；bosslocked 換圖須重套 displaySize）
+      if ((key.startsWith('ingame_') || key === 'white_flash') && this.msgState) {
+        const swapMsg = (img: Phaser.GameObjects.Image | null, k: string) => {
+          if (!img?.active || img.texture.key !== 'blank-1px') return;
+          img.setTexture(k).setScale(1, 1);
+          const r = GameScene.MSG_REG[k];
+          if (r) img.setOrigin(r[0], r[1]);
+          if (this.msgState?.name === 'bosslocked' && k !== 'white_flash') {
+            img.setDisplaySize(277, 11).setOrigin(241 / 432, 5 / 11);
+          }
+        };
+        if (key === this.msgState.topKey) swapMsg(this.msgTop, key);
+        if (key === this.msgState.bottomKey) swapMsg(this.msgBottom, key);
+        if (key === 'white_flash' && this.msgFlash?.active
+          && this.msgFlash.texture.key === 'blank-1px') {
+          this.msgFlash.setTexture(key).setScale(1, 1).setOrigin(0.5, 0.5);
+        }
+      }
       // 模式 A 整張地圖圖遲到：目前地圖即補上；非本關/原版關期間
       // 抵達者直接移除，不跨關常駐約 7.3MiB（第116輪；重進該關
       // ensureModeAMap 重 queue、遲到補貼既有路徑）
@@ -3527,7 +3547,7 @@ export class GameScene extends Phaser.Scene {
     if (delay > 0) {
       const act = e.hp <= 0 ? 'dead' : 'hit';
       const curHit = e.isBoss ? e.bossState === 'hit'
-        : e.getData('animBusyAction') === 'hit' && this.gameFrame < (e.aiBusyUntil ?? 0);
+        : e.getData('animBusyAction') === 'hit' && this.fxFrame < (e.aiBusyUntil ?? 0);
       const pending = e.getData('pendingAction') as string | null;
       if (act === 'hit' && (curHit || pending)) return;
       if (act === 'dead' && pending === 'dead') return;
@@ -3587,7 +3607,7 @@ export class GameScene extends Phaser.Scene {
     if (e.isBoss && e.bossState === 'hit') return;
     // queueAction（1_69.ls）：currAction 已是 HIT 時直接 return，第二次受擊
     // 只扣血/面向（上方已處理），不重啟 HIT 序列/後退/busy 計時。
-    if (e.getData('animBusyAction') === 'hit' && this.gameFrame < (e.aiBusyUntil ?? 0)) return;
+    if (e.getData('animBusyAction') === 'hit' && this.fxFrame < (e.aiBusyUntil ?? 0)) return;
     if (e.isBoss) {
       // HIT priority3 > ATTACK2（1_158.ls）：立即中斷 melee/laser/approach/
       // avoid/idle，AI 轉 WAITING（1_64.ls:389-391）；hit repeat4 影格 4f/busy 5f（1_136.ls）
@@ -3607,7 +3627,7 @@ export class GameScene extends Phaser.Scene {
     // （waiting 嚴格大於 aiBusyUntil=+4 於第 5 幀釋放）；age1 foreColor=0
     e.aiWasHit = true;
     e.setData('animBusyAction', 'hit');
-    e.aiBusyUntil = this.gameFrame + 4;
+    e.aiBusyUntil = this.fxFrame + 4;
     e.setTintFill(0x000000);
     this.fxAfter(1, () => { if (e.active) e.clearTint(); });
     for (let i = 0; i < 4; i++) {
@@ -3896,10 +3916,10 @@ export class GameScene extends Phaser.Scene {
   private showHudMessage(name: string, durFrames = 45, sound = true): void {
     const topKey = `ingame_${name}_top`;
     const bottomKey = `ingame_${name}_bottom`;
-    if (!this.textures.exists(topKey) || !this.textures.exists(bottomKey)) {
-      this.clearHudMessage(); // 缺圖不讓舊橫幅 stale 續播
-      return;
-    }
+    // ingame 圖遲到（Boot stall 背景 drain 期間）不可整段遺失：缺圖先以
+    // blank-1px 占位建物件、msgState/音效照原時序，圖到達 onLateTexture
+    // 就地換真圖（同 allFade 缺圖登記補建）；播完物件銷毀不復活舊訊息
+    this.ensureBlankTexture();
     this.clearHudMessage();
     if (sound && this.cache.audio.exists('b10_miss_window')) {
       audioMgr(this).playSound('b10_miss_window', (0.8) * 100, PRI.LOW);
@@ -3907,9 +3927,11 @@ export class GameScene extends Phaser.Scene {
     const isGo = name === 'go';
     const total = isGo ? 35 : durFrames;
     const pos = GameScene.MSG_POS[name] ?? GameScene.MSG_POS.awesome;
-    const top = this.add.image(pos.inTop[0], pos.holdTop[1], topKey)
+    const top = this.add.image(pos.inTop[0], pos.holdTop[1],
+      this.textures.exists(topKey) ? topKey : 'blank-1px')
       .setScrollFactor(0).setDepth(9500);
-    const bottom = this.add.image(pos.inBot[0], pos.holdBot[1], bottomKey)
+    const bottom = this.add.image(pos.inBot[0], pos.holdBot[1],
+      this.textures.exists(bottomKey) ? bottomKey : 'blank-1px')
       .setScrollFactor(0).setDepth(9500);
     const setMsgOrigin = (img: Phaser.GameObjects.Image, key: string) => {
       const r = GameScene.MSG_REG[key];
@@ -3925,10 +3947,9 @@ export class GameScene extends Phaser.Scene {
     }
     this.msgTop = top;
     this.msgBottom = bottom;
-    this.msgFlash = this.textures.exists('white_flash')
-      ? this.add.image(300, 200, 'white_flash').setOrigin(0.5, 0.5)
-        .setScrollFactor(0).setDepth(9499)
-      : null;
+    this.msgFlash = this.add.image(300, 200,
+      this.textures.exists('white_flash') ? 'white_flash' : 'blank-1px')
+      .setOrigin(0.5, 0.5).setScrollFactor(0).setDepth(9499);
     const flash = this.msgFlash;
     // alpha = 1 - blend/255（filmloop-frames.md blend 精確值）
     const inAlpha = [77, 125, 166, 212].map((v) => v / 255);
@@ -4016,7 +4037,7 @@ export class GameScene extends Phaser.Scene {
     };
     // _messageStartFrame=gameFrame（1_320.ls）：第 1 幀同步呈現，
     // 之後 updateHudTimers 以 gameFrame 索引推進（popup 凍結自動成立）
-    this.msgState = { startFrame: this.gameFrame, applied: 1, apply };
+    this.msgState = { startFrame: this.gameFrame, applied: 1, apply, name, topKey, bottomKey };
     apply(1);
   }
 
@@ -5277,7 +5298,7 @@ export class GameScene extends Phaser.Scene {
       : kind === 'flyingmechbot' ? 10
       : kind === 'mechbot' ? 15
       : kind === 'minion1' ? 6 : 8;
-    e.aiBusyUntil = this.gameFrame + durFrames; // 影格由 updateEnemyAnim 依 attack 序列呈現
+    e.aiBusyUntil = this.fxFrame + durFrames; // 影格由 updateEnemyAnim 依 attack 序列呈現
     if (e.charRange > 100) {
       const spec = kind === 'minion2'
         ? { fires: [9], offset: 60, z: 56, sfx: 'b10_laser3', vol: 1 }
@@ -5414,7 +5435,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateEnemyAnim(e: Enemy): void {
-    const busy = this.gameFrame < (e.aiBusyUntil ?? 0);
+    const busy = this.fxFrame < (e.aiBusyUntil ?? 0);
     // moveBy 即時位移後 velocity 恆零，run/ready 依 AI 狀態（RUN/READY action）
     const action: ActionName = e.aiDead ? 'dead'
       : busy ? ((e.getData('animBusyAction') as ActionName) ?? 'attack')
@@ -5448,7 +5469,7 @@ export class GameScene extends Phaser.Scene {
   /** update（1_64.ls）：busy 且非 WAITING -> WAITING；決策計時；狀態更新 */
   private updateEnemyAI(e: Enemy): void {
     if (!e.aiState) this.initEnemyAI(e);
-    const busy = this.gameFrame < (e.aiBusyUntil ?? 0);
+    const busy = this.fxFrame < (e.aiBusyUntil ?? 0);
     if (busy && e.aiState !== 'waiting') {
       this.aiSetState(e, 'waiting');
       e.setVelocity(0, 0);
@@ -5467,7 +5488,7 @@ export class GameScene extends Phaser.Scene {
       case 'waiting':
         // updateAI 先於 updateEnemies（1_158.ls）：busy 結束幀 AI 仍見 busy，
         // 下一幀才 startIdle（嚴格大於；動畫該幀已切 ready 不受影響）
-        if (this.gameFrame > (e.aiBusyUntil ?? 0)) this.aiStartIdle(e);
+        if (this.fxFrame > (e.aiBusyUntil ?? 0)) this.aiStartIdle(e);
         break;
       case 'approaching':
         this.aiUpdateApproach(e);
