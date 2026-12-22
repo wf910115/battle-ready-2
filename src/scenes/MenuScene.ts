@@ -51,11 +51,17 @@ export class MenuScene extends Phaser.Scene {
   // 事件型按鍵失焦 repeat 恢復（第134輪，同 GameScene freshPress）
   private physicallyDown = new Set<string>();
   private repeatRecoveryArmed = false; // 同 GameScene（第135輪）：create 清空不武裝、失焦/hidden 才武裝
+  private repeatRecoveryCodes = new Set<string>(); // 第136輪：僅失焦當下按住的鍵+回前景1秒窗
+  private recoveryDeadline = 0;
   private freshPress(e: KeyboardEvent): boolean {
     const was = this.physicallyDown.has(e.code);
     this.physicallyDown.add(e.code); // IME 組字中亦登記，結束後 repeat 不誤判
-    return !e.isComposing
-      && (!e.repeat || (!was && this.repeatRecoveryArmed));
+    let recover = false;
+    if (e.repeat && !was && this.repeatRecoveryArmed && this.repeatRecoveryCodes.has(e.code)) {
+      if (!this.recoveryDeadline) this.recoveryDeadline = performance.now() + 1000;
+      recover = performance.now() <= this.recoveryDeadline;
+    }
+    return !e.isComposing && (!e.repeat || recover);
   }
   private pendingCountertickExpire = 0; // NEWGAME 清存檔回饋音缺檔 pending 補播（第135輪，mainFrame 域）
   // gui 靜圖遲到補建登記（Boot stall drain 背景 re-queue、停留本頁期間
@@ -120,14 +126,14 @@ export class MenuScene extends Phaser.Scene {
         } else if (this.cache.audio.exists('b10_countertick')) {
           this.pendingCountertickExpire = 0;
           this.sfx('b10_countertick', 0.9);
-        }
+        } else ensureAudioFile(this, 'b10_countertick'); // 冷卻邊界屆滿重試（第136輪）
       }
     }
   }
 
   create(): void {
     this.mainFrame = 0; this.frameQueue = []; this.mainTickers.clear(); this.audioClock = 0; this.pageGen = 0; this.introFlashShownGen = -1; this.introMusicWanted = false; this.physicallyDown.clear();
-    this.repeatRecoveryArmed = false; this.pendingCountertickExpire = 0;
+    this.repeatRecoveryArmed = false; this.repeatRecoveryCodes.clear(); this.recoveryDeadline = 0; this.pendingCountertickExpire = 0;
     // 離場 LoaderPlugin shutdown 清 listener，舊 attempt 回呼永不觸發、
     // LoadAt 不清會擋重試最長 25 秒；清值+cleanup（failedAt 冷卻保留
     // 防反覆進出連打；舊回呼以時間戳 token 守衛不 clobber 新 attempt）
@@ -164,15 +170,22 @@ export class MenuScene extends Phaser.Scene {
     this.input.keyboard!.on('keyup', (e: KeyboardEvent) =>
       this.physicallyDown.delete(e.code));
     const onBlur = () => {
+      this.repeatRecoveryCodes = new Set(this.physicallyDown);
       this.physicallyDown.clear();
-      this.repeatRecoveryArmed = true; // 失焦/hidden 後 repeat 恢復武裝（第135輪）
+      this.repeatRecoveryArmed = true; this.recoveryDeadline = 0; // 失焦/hidden 後 repeat 恢復武裝（第135/136輪）
       this.input.keyboard?.resetKeys(); // HIDDEN 路徑補 resetKeys 防卡鍵（同 GameScene）
     };
     this.game.events.on(Phaser.Core.Events.BLUR, onBlur);
     this.game.events.on(Phaser.Core.Events.HIDDEN, onBlur); // 切分頁不送 blur（第135輪）
+    const onFocus = () => { if (this.repeatRecoveryArmed && !this.recoveryDeadline)
+      this.recoveryDeadline = performance.now() + 1000; }; // 恢復窗起算（第136輪）
+    this.game.events.on(Phaser.Core.Events.FOCUS, onFocus);
+    this.game.events.on(Phaser.Core.Events.VISIBLE, onFocus);
     this.events.once('shutdown', () => {
       this.game.events.off(Phaser.Core.Events.BLUR, onBlur);
       this.game.events.off(Phaser.Core.Events.HIDDEN, onBlur);
+      this.game.events.off(Phaser.Core.Events.FOCUS, onFocus);
+      this.game.events.off(Phaser.Core.Events.VISIBLE, onFocus);
     });
     drainBootPending(this); // Boot stall 丟棄素材背景 re-queue（正常恆空）
     // 750 主幀週期 recheck 直到清空（比照 Game）：第108輪 inflight/
