@@ -501,6 +501,11 @@ export class GameScene extends Phaser.Scene {
   // 涵蓋 playEffectFrames/damageBreakable/pickupBlink 同步間接排程），
   // aiBusyUntil/pendingDue/lastChoiceAt 另手動減（非 fxAfter）
   private stepLag = 0;
+  // fx drain lag（第133輪）：drain 逐 fx 步執行回呼、stepLag 恆 0，
+  // 但 gameFrame 已推至批次末，回呼在邏輯幀 S 寫入的 game 域錨點
+  // （pendingDue/victory/lockInput/afterFrames）須減本批剩餘步數；
+  // 與 stepLag 互斥（drain 時 stepLag=0、AI/碰撞步 fxDrainLag=0）
+  private fxDrainLag = 0;
   // allFade 單一 allFadeDelta 覆寫（1_73.ls），同以 gameFrame 索引步進
   private allFade: { startFrame: number; frames: number; toBlack: boolean } | null = null;
   /** 原版狀態機鎖輸入（INTRO/COUNTDOWN/MISSION_COMPLETE 等，class_Game 1_158.ls） */
@@ -1137,7 +1142,7 @@ export class GameScene extends Phaser.Scene {
       this.attackQueued = true; // 不在事件時刻直達，update 輪詢點啟動（1_89.ls controller 位置）
     });
     kb.on('keydown-ESC', (e: KeyboardEvent) => {
-      if (!e.isComposing && this.popupAlien && this.popupInfoReady) this.confirmPopup(false); // Esc = button_Cancel（1_114.ls）
+      if (!e.repeat && !e.isComposing && this.popupAlien && this.popupInfoReady) this.confirmPopup(false); // repeat 不取消（第133輪，同 Space/Enter） // Esc = button_Cancel（1_114.ls）
     });
     kb.on('keydown-ENTER', (e: KeyboardEvent) => {
       // 用戶 2026-12-21 新增：Enter 與 Space 同為 popup 確認（原版只有 Space）
@@ -1679,7 +1684,7 @@ export class GameScene extends Phaser.Scene {
    * （afterFrames/lockInput/橫幅/allFade/冷卻/levelStartFrame）須減
    * stepLag 回到該步的邏輯幀（第127輪，同第125輪 fxAfter 中央減 lag；
    * 無掉幀 stepLag 恆 0、恆等）。哨兵值（=0 清除/null）不經此 helper */
-  private logicalFrame(): number { return this.gameFrame - this.stepLag; }
+  private logicalFrame(): number { return this.gameFrame - this.stepLag - this.fxDrainLag; }
   /** fx 域邏輯幀（第128輪讀取端 logical 化）：aiBusyUntil 寫入已
    * backdate，AI/碰撞步內讀取須同減 stepLag，否則批次補步第 1 步
    * 就以批次末 fxFrame 判定 busy 過期（waiting/影格/hit 重入早
@@ -1801,10 +1806,13 @@ export class GameScene extends Phaser.Scene {
     if (this.worldFrozen || this.popupAlien || this.screenWait
       || this.transform.wheelHeld) {
       this.fxClock = this.feedDiscard(this.fxClock, delta); // 恆餵丟步保相位
+      this.fxDrainLag = 0;
       return;
     }
     this.fxClock = this.feedClock(this.fxClock, delta, frozenSteps, mainSteps);
-    while (this.fxClock >= 1000 / 30) {
+    const fxSteps = Math.floor(this.fxClock / (1000 / 30));
+    for (let fxStep = 0; fxStep < fxSteps; fxStep++) {
+      this.fxDrainLag = fxSteps - 1 - fxStep; // 回呼邏輯幀錨定（第133輪）
       this.fxClock -= 1000 / 30;
       this.fxFrame++;
       // 串流/launch 生成物件：下一物件 update 幀才顯示（影子生成即顯示）
@@ -1830,6 +1838,7 @@ export class GameScene extends Phaser.Scene {
       this.fxQueue = this.fxQueue.filter((q) => q.at > this.fxFrame);
       due.forEach((q) => q.fn());
     }
+    this.fxDrainLag = 0;
     this.updateFxAnims(); // 物件影格與 fxFrame 同步切幀（牆鐘 anim 已移除）
   }
 
@@ -1844,6 +1853,8 @@ export class GameScene extends Phaser.Scene {
 
   private changeLevel(kind: 'level' | 'boss', onEnter: () => void): void {
     this.clearHudMessage();
+    // pendingSfx 不跨關孤兒補播（第133輪）；game_win 為結算音保留
+    this.pendingSfx = this.pendingSfx.filter((e) => e.key === 'b10_game_win');
     // 新 HUD points displayed=points 直接 snap（1_146/1_158.ls），不跨關滾動
     this.displayScore = this.score; this.scoreTarget = this.score; this.scoreTicks = 0;
     this.comboIndex.clear(); // 新 class_Game 新 KeyCombo（1_158.ls）
@@ -2364,7 +2375,7 @@ export class GameScene extends Phaser.Scene {
     if (this.cache.audio.exists(key)) { audioMgr(this).playSound(key, vol, pri); return; }
     this.ensureBgmTrack(key);
     this.pendingSfx = this.pendingSfx.filter((e) => e.key !== key);
-    this.pendingSfx.push({ key, vol, pri, expireMain: this.mainFrame + expireSteps });
+    this.pendingSfx.push({ key, vol, pri, expireMain: this.mainFrame - this.stepLag + expireSteps }); // backdate 第133輪
   }
 
   /** music_intro 起播（載入/WIN 畫面）：缺檔記 pending 並背景重載，
@@ -3354,7 +3365,7 @@ export class GameScene extends Phaser.Scene {
             s.setData('lateKey', 'diamondhead_projectile');
           }
           s.setDepth(this.player.y).setFlipX(dir < 0);
-          this.launchProjectile(s, this.player.y, dir * 35 * 30); // vel 35/幀、posZ60
+          this.launchProjectile(s, this.player.y, dir * 35 * 30, this.gameFrame - overdue); // vel 35/幀、posZ60
           if (this.cache.audio.exists('diamondhead_shoot')) {
             audioMgr(this).playSound('diamondhead_shoot', (0.8) * 100, PRI.LOW);
           }
@@ -3592,7 +3603,12 @@ export class GameScene extends Phaser.Scene {
    */
   private launchProjectile(
     shot: Phaser.Physics.Arcade.Image, groundY: number, velX: number,
+    spawnFrame?: number,
   ): void {
+    // 生成邏輯幀（第133輪）：批次補步時 proj 迴圈只讓子彈在生成幀
+    // 起的步移動/判定，生成於批次末者不多飛 1-2 步；fx drain 生成
+    // 靠 logicalFrame（含 fxDrainLag）自動正確，onHitFrame 傳逾期錨
+    shot.setData('spawnFrame', spawnFrame ?? this.logicalFrame());
     // sprite loc 對齊 member reg point（paint 1_62.ls）：有 reg 條目套
     // reg origin（flip 鏡像 1-regX），無 reg 維持中心（不可套腳底 fallback）。
     // 各 char_* Members.csv 到齊後在 frameReg.ts 加條目即自動生效。
@@ -3617,7 +3633,7 @@ export class GameScene extends Phaser.Scene {
    * alive=0（1_333.ls:33-35），當幀仍判定、下一幀開頭 cleanUp 才 destroy，
    * 故一發子彈同幀可命中多隻敵人與多個可破壞物（原版行為）。
    */
-  private updateProjectiles(): void {
+  private updateProjectiles(stepLogical = this.gameFrame): void {
     // cleanUpProjectiles（1_158.ls:305-309）：幀開頭移除上一幀 dead 者
     for (const group of [this.shots, this.enemyShots]) {
       [...group.getChildren()].forEach((obj) => {
@@ -3655,6 +3671,7 @@ export class GameScene extends Phaser.Scene {
       .sort((a, b) => ((a.getData('projSeq') as number) ?? 0)
         - ((b.getData('projSeq') as number) ?? 0));
     for (const shot of all) {
+      if (((shot.getData('spawnFrame') as number) ?? -Infinity) > stepLogical) continue;
       if (shot.active && shot.getData('projAlive') !== false) wallKill(shot);
     }
   }
@@ -3683,7 +3700,7 @@ export class GameScene extends Phaser.Scene {
       if (act === 'hit' && (curHit || pending)) return;
       if (act === 'dead' && pending === 'dead') return;
       e.setData('pendingAction', act);
-      e.setData('pendingDue', this.gameFrame + delay - this.stepLag); // 批次補步 backdate（第125輪）
+      e.setData('pendingDue', this.logicalFrame() + delay); // 批次補步 backdate（第125/133輪，含 fx drain）
       e.setData('pendingFxDue', this.logicalFxFrame() + delay); // fx 域 due 供逾期錨定（第129輪）：輪盤期 fx 凍結、overdue≈0 不誤跳
       return;
     }
@@ -3802,7 +3819,7 @@ export class GameScene extends Phaser.Scene {
       if (act === 'hit' && (this.player.actionState === 'hit' || this.pendingPlayerAction)) return true;
       if (act === 'dead' && this.pendingPlayerAction === 'dead') return true;
       this.pendingPlayerAction = act;
-      this.pendingPlayerDue = this.gameFrame + delay - this.stepLag; // 同上，startPlayerHit 錨點為邏輯幀
+      this.pendingPlayerDue = this.logicalFrame() + delay; // 同上，startPlayerHit 錨點為邏輯幀
       return true;
     }
     return this.startPlayerHit();
@@ -4216,7 +4233,7 @@ export class GameScene extends Phaser.Scene {
    * immobile 方不動；雙方皆 immobile 不推。死亡敵人 setSolid(0) 不推（各 dead action）。
    * 敵人對敵人原版雙向各跑一次（o1/o2 互換），照搬。
    */
-  private updateCollisions(): void {
+  private updateCollisions(stepLogical = this.gameFrame): void {
     const cam = this.cameras.main.worldView;
     const onScreen = (x: number, y: number) =>
       x >= cam.x && x <= cam.x + cam.width && y >= cam.y && y <= cam.y + cam.height;
@@ -4297,6 +4314,7 @@ export class GameScene extends Phaser.Scene {
       dmg: number; splat?: boolean; payoff?: [string, number]; burstKey?: string;
     };
     const projectiles = [...this.shots.getChildren(), ...this.enemyShots.getChildren()]
+      .filter((o) => (((o as Phaser.GameObjects.Image).getData('spawnFrame') as number) ?? -Infinity) <= stepLogical) // 未生成步不判定（第133輪）
       .map((o) => o as Shot)
       .filter((s) => s.active)
       .sort((a, b) => ((a.getData('projSeq') as number) ?? 0)
@@ -5220,14 +5238,15 @@ export class GameScene extends Phaser.Scene {
         this.projClock -= 1000 / 30;
         this.stepLag = projSteps - 1 - step;
         this.markerUpdate(); // updateObjects（1_158.ls:459）：開窗當步碰撞照跑
-        this.updateProjectiles();
+        const stepLogical = this.gameFrame - projSteps + 1 + step;
+        this.updateProjectiles(stepLogical);
         // collideRun 逐歩判定（第130輪）：原批次外以批次末判定，
         // inputLock 批次中段到期時碰撞早 1-2 步啟動（COUNTDOWN
         // 未結束先結算拾取/敵彈）；inputLocked 為 logicalFrame
         // 讀取，逐歩即精確邏輯幀判定，settlePhase/hp 中段變化
         // 逐歩重算亦更貼原版逐幀語意（結算/死亡碰撞照跑）
         if (!this.inputLocked() || this.settlePhase || this.player.hp <= 0) {
-          this.updateCollisions();
+          this.updateCollisions(stepLogical);
         }
         // popup 開窗或碰撞步中段進 CHANGE_LEVEL/WIN（worldFrozen/
         // screenWait）後剩餘批次步不可再跑投射物/碰撞：changeLevel
@@ -7750,6 +7769,8 @@ export class GameScene extends Phaser.Scene {
   }
 
   private closeMissionPopup(silent = false): void {
+    // 開窗音 pending 未補播即關窗：移除防關窗後遲到與 dis 順序顛倒（第133輪）
+    this.pendingSfx = this.pendingSfx.filter((e) => e.key !== 'b10_messaging_popup');
     if (!silent) this.playOneShotSfx('b10_messaging_popup_dis', 80, PRI.UNINTERRUPTIBLE, 45); // 1_158.ls
     this.popupObjs.forEach((o) => o.destroy());
     this.popupObjs = [];
