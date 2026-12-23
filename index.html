@@ -12,9 +12,7 @@ function fitCanvas(){
   const s=Math.min(innerWidth/600,innerHeight/400);
   // 以物理像素算整數倍：Windows 125%/150% 縮放或瀏覽器縮放下
   // DPR=1.25/1.5，CSS 整數倍會變物理非整數倍、像素大小不均
-  const d=devicePixelRatio||1;
-  const n=Math.floor(s*d);
-  const k=n>=1?n/d:s; // 矮/窄視窗等比縮小完整塞入，不裁 HUD
+  const k=Math.min(1,s); // 原生 600x400 顯示（用戶 2026-12-23 先看原生畫質）
   const w=600*k, h=400*k;
   c.style.width=w+'px'; c.style.height=h+'px';
 }
