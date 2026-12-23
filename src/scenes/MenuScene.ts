@@ -331,8 +331,7 @@ export class MenuScene extends Phaser.Scene {
       const apply = (i: number) => {
         img.setAlpha(1 - blends[Math.min(i, blends.length - 1)] / 255);
         if (fade) {
-          const [w, h] = i === 0 ? fade[0]
-            : i === blends.length - 1 ? fade[1] : fade[2];
+          const [w, h] = fade[2]; // 穩態尺寸全程不變（異常 rect 會首幀放大跳動）
           img.setDisplaySize(w, h);
         }
       };
