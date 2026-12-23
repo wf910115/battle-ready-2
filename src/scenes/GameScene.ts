@@ -10,7 +10,7 @@ import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { ensureAudioFile } from '../systems/ensureAudio';
 import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, peekDiskStage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
-import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
+import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, POPUP_LOOP_FROM, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, isBootPendingActive, queuedLoaderFile } from './BootScene';
 import {
   BREAKABLES, ENEMY_TILE_KIND, LEVEL_BY_MAP, MISSION_TILE_HERO, TILE, TILE_SIZE,
@@ -4893,7 +4893,7 @@ export class GameScene extends Phaser.Scene {
     if (!fb?.active) return;
     const [ax, ay] = this.ui(300, 136);
     const flash = playFlashAnim(this, ax, ay, key, FLASH_POPUP[id],
-      { depth: 10501, scrollFactor0: true, loop: false, anchorNextFrame: true, origin: [247 / 495, 110 / 220],
+      { depth: 10501, scrollFactor0: true, loop: true, loopFrom: POPUP_LOOP_FROM[id], anchorNextFrame: true, origin: [247 / 495, 110 / 220],
         driver: this.mainFrameDriver() });
     if (!flash) return;
     this.popupFlashShown = true;
@@ -7795,7 +7795,7 @@ export class GameScene extends Phaser.Scene {
         // fallthrough 至 popupBtn/bracket 段
       } else {
       // animOverlay (300,136)：mission_popup_animations Flash（495x220，reg (247,110)）
-      // INFO 第 2 幀 goToFrame(英雄 label) + play，180f 循環播放（2026-12-22 用戶要求 loop；第140輪補齊尾段至原版 180f）；
+      // INFO 第 2 幀 goToFrame(英雄 label) + play；文字跑完停完整句、左右小玟/英雄動畫 loop 尾段（2026-12-23 用戶）；
       // 圖集缺檔 fallback 英雄圖原尺寸
       const [ax, ay] = this.ui(300, 136);
       this.popupObjs = this.popupObjs.filter((o) => {
@@ -7806,7 +7806,7 @@ export class GameScene extends Phaser.Scene {
       });
       const flash = FLASH_POPUP[a.id]
         ? playFlashAnim(this, ax, ay, `flash-popup-${a.id}`, FLASH_POPUP[a.id],
-          { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: false, origin: [247 / 495, 110 / 220],
+          { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: true, loopFrom: POPUP_LOOP_FROM[a.id], origin: [247 / 495, 110 / 220],
             driver: this.mainFrameDriver() })
         : null;
       if (flash) { this.popupFlashShown = true; this.popupObjs.push(flash);
