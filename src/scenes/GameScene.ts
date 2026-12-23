@@ -10,7 +10,7 @@ import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { ensureAudioFile } from '../systems/ensureAudio';
 import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, peekDiskStage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
-import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, POPUP_TEXT_FREEZE_AT, playFlashAnim } from '../data/flashAnims';
+import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, isBootPendingActive, queuedLoaderFile } from './BootScene';
 import {
   BREAKABLES, ENEMY_TILE_KIND, LEVEL_BY_MAP, MISSION_TILE_HERO, TILE, TILE_SIZE,
@@ -4893,7 +4893,7 @@ export class GameScene extends Phaser.Scene {
     if (!fb?.active) return;
     const [ax, ay] = this.ui(300, 136);
     const flash = playFlashAnim(this, ax, ay, key, FLASH_POPUP[id],
-      { depth: 10501, scrollFactor0: true, loop: false, stopAt: POPUP_TEXT_FREEZE_AT[id], freezeBubble: { at: POPUP_TEXT_FREEZE_AT[id], textureKey: `popup-text-${id}` }, anchorNextFrame: true, origin: [247 / 495, 110 / 220],
+      { depth: 10501, scrollFactor0: true, loop: false, anchorNextFrame: true, origin: [247 / 495, 110 / 220],
         driver: this.mainFrameDriver() });
     if (!flash) return;
     this.popupFlashShown = true;
@@ -7806,7 +7806,7 @@ export class GameScene extends Phaser.Scene {
       });
       const flash = FLASH_POPUP[a.id]
         ? playFlashAnim(this, ax, ay, `flash-popup-${a.id}`, FLASH_POPUP[a.id],
-          { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: false, stopAt: POPUP_TEXT_FREEZE_AT[a.id], freezeBubble: { at: POPUP_TEXT_FREEZE_AT[a.id], textureKey: `popup-text-${a.id}` }, origin: [247 / 495, 110 / 220],
+          { depth: 10501, scrollFactor0: true, delayFrames: 2, loop: false, origin: [247 / 495, 110 / 220],
             driver: this.mainFrameDriver() })
         : null;
       if (flash) { this.popupFlashShown = true; this.popupObjs.push(flash);

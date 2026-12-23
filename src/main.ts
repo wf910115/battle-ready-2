@@ -18,11 +18,11 @@ const game = new Phaser.Game({
   // 像素圖塊（tilesets）與 2D 圖檔保留銳利邊緣、不做平滑模糊。
   // 若之後角色圖改走動畫清晰度且覺得邊緣太鋸齒，把 pixelArt 改成 false 即可
   //（或改用 render: { antialias: true, roundPixels: false }）。
-  pixelArt: true,
-  roundPixels: true,
+  pixelArt: false,
+  render: { antialias: true, roundPixels: false },
   backgroundColor: '#2b332a',
   scale: {
-    mode: Phaser.Scale.NONE, // 內部恆 600x400，CSS 整數倍放大見 index.html
+    mode: Phaser.Scale.NONE, // 邏輯 600x400 原生，backing store 依 DPR 超取樣平滑邊界
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
   // 方向鍵/Space 全程 capture（preventDefault 防捲頁），含 Boot/Menu 階段
