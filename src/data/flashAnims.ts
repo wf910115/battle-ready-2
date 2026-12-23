@@ -54,7 +54,7 @@ export interface FlashFrameDriver {
 
 export function playFlashAnim(
   scene: Phaser.Scene, x: number, y: number, key: string, anim: FlashAnim,
-  opts: { loop?: boolean; loopFrom?: number; freezeBubble?: { at: number; textureKey: string }; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
+  opts: { loop?: boolean; loopFrom?: number; stopAt?: number; freezeBubble?: { at: number; textureKey: string }; depth?: number; scrollFactor0?: boolean; delayFrames?: number;
     anchorNextFrame?: boolean; // 事件/addtexture 在 update 外建立：首幀已呈現，錨定下一主幀起算（第148輪）
     origin?: [number, number]; displaySize?: [number, number];
     driver: FlashFrameDriver },
@@ -120,8 +120,8 @@ export function playFlashAnim(
         const lf = opts.loopFrom ?? 0;
         i = elapsed < frames.length ? elapsed
           : lf + ((elapsed - frames.length) % (frames.length - lf));
-      } else if (elapsed >= frames.length - 1) {
-        i = frames.length - 1; // 停在最後一幀（原版 SWF 末幀 stop）
+      } else if (elapsed >= (opts.stopAt ?? frames.length - 1)) {
+        i = opts.stopAt ?? frames.length - 1; // 原版彈窗不 loop：播到文字完整幀停住
         stop();
       } else {
         i = elapsed;
