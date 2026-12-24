@@ -3163,24 +3163,6 @@ export class GameScene extends Phaser.Scene {
     });
   }
 
-  /** 用戶新增遭遇戰：玩家死亡結束遭遇（Boss 消失、終端機解鎖、
-   * bgmKey 回大廳曲供重生補播；不扣進度，重生照大廳死亡流程） */
-  private endEncounterOnPlayerDeath(): void {
-    this.encounterActive = false;
-    this.bossBarShown = false;
-    audioMgr(this).stopSound('boss_spin');
-    const boss = this.bossRef;
-    if (boss?.active) {
-      const whirl = boss.getData('whirl') as Phaser.GameObjects.Image | undefined;
-      if (whirl) whirl.destroy();
-      this.tweens.killTweensOf(boss);
-      boss.destroy();
-    }
-    this.bossRef = null;
-    this.enemyShots.clear(true, true);
-    this.bgmKey = 'music_bg3'; // 重生補播大廳曲（startPlayerHit onComplete）
-  }
-
   private startBoss(): void {
     if (this.bossActive) return;
     this.ensureWinFlash(); // Boss 勝即 WIN，背景預載 win_screen
@@ -4069,9 +4051,9 @@ export class GameScene extends Phaser.Scene {
     // forceDead：pending DEAD 登記後消費前補血不取消死亡（原版
     // queueAction DEAD 下一幀無條件 setAction，補血不抹消）（第147輪）
     if (this.player.hp <= 0 || forceDead) {
-      // 用戶新增遭遇戰：玩家死亡即結束遭遇（Boss 消失、終端機解鎖、
-      // BGM 回大廳曲由重生補播 bgmKey）；重生流程照現有大廳死亡
-      if (this.encounterActive) this.endEncounterOnPlayerDeath();
+      // 用戶新增遭遇戰（2026-12-24 更正）：玩家死亡不結束遭遇，
+      // Boss 與血條保留、血量不重置，玩家滿血重生後繼續打；
+      // BGM 維持 Boss 曲（bgmKey=music_bg1，重生補播）
       // 外星人 dead reset 先 setState(STATE_TIME_UP) 播 hero_sel，再 b10_death
       //（1_122.ls:35-36）；age13 影子縮小為 CHAR_SIZE[BEN]*2
       if (this.player.form) {
