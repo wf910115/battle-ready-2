@@ -2,8 +2,12 @@
 <html lang="zh-Hant"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="icon" href="data:," />
 <title>Battle Ready: Ultimate Alien</title>
-<style>html,body{margin:0;height:100%;background:#1c211b;display:flex;align-items:center;justify-content:center}canvas{image-rendering:auto !important;touch-action:none}html,body{overscroll-behavior:none}</style>
-</head><body><div id="game"></div><script type="module" src="/src/main.ts"></script><script>
+<style>html,body{margin:0;height:100%;background:#1c211b;display:flex;align-items:center;justify-content:center;gap:18px}
+#minimap{display:none;align-items:center;justify-content:center;width:380px;height:400px}
+#minimap-wrap{position:relative;line-height:0}
+#minimap-img{max-width:380px;max-height:400px;display:block}
+#minimap-dot{position:absolute;width:11px;height:11px;border-radius:50%;background:#ff2020;border:2px solid #fff;transform:translate(-50%,-50%);pointer-events:none}canvas{image-rendering:auto !important;touch-action:none}html,body{overscroll-behavior:none}</style>
+</head><body><div id="game"></div><div id="minimap"><div id="minimap-wrap"><img id="minimap-img" alt="" /><div id="minimap-dot"></div></div></div><script type="module" src="/src/main.ts"></script><script>
 // 整數倍放大：600x400 原生畫面以 1x/2x/3x 整數倍顯示，配合
 // image-rendering:pixelated 保持像素銳利不模糊（2026-12-22 用戶回報
 // 線上版畫質不如本機；非整數縮放會糊，整數倍不會）

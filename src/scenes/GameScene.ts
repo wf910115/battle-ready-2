@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { ALIENS, resolveStateTextureKey, type AlienDef } from '../data/aliens';
 import { ENABLE_TILED_MODE, MAPS, mapTexturePath, tiledMapKeyOf, tilesetTextureKey, type MapDef } from '../data/maps';
 import { Player } from '../entities/Player';
+import { setMinimapLevel, updateMinimap } from '../minimap';
 import { getCharacterProfile } from '../data/characterProfiles';
 import { ACTION_SEQUENCES, expandActionSeq, type ActionName } from '../data/actionSequences';
 import { EFFECT_SEQUENCES } from '../data/effectSequences';
@@ -5071,6 +5072,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
+    updateMinimap(this.player.x, this.player.y); // 小地圖紅點即時跟隨玩家
     this.stepLag = 0; this.fxDrainLag = 0; // 防呆：fxAfter 中央減 lag 的不變量（第125/134輪）
     // 多分頁外部清檔/他分頁推進即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
     // 載入期間不碰複本，pending 保留、回大廳自動生效；期間 saveGame
@@ -6662,6 +6664,7 @@ export class GameScene extends Phaser.Scene {
     this.findMoreMsgAt = 0;
     this.markerLatch.clear();
     this.levelData = level;
+    setMinimapLevel(level.levelID); // 畫面外小地圖隨地圖切換（2026-12-24 用戶要求）
     this.navGrid = buildNavigationGrid(level); // class_Scene navigationGrid（1_92.ls）
     this.clearTilemap();
     this.wallGroup.clear(true, true);

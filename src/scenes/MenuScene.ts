@@ -5,6 +5,7 @@ import { ensureAudioFile } from '../systems/ensureAudio';
 import { FLASH_INTRO_ANIM, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, queuedLoaderFile } from './BootScene';
 import { forgetAllGameTextureInFlight, forgetGameTextureInFlight } from './GameScene';
+import { hideMinimap } from '../minimap';
 
 /**
  * 進入遊戲前畫面（原版 class_Screen_*，game.dcr 反編譯 1_80/94/96/97/99/303/304/306.ls）
@@ -139,6 +140,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   create(): void {
+    hideMinimap(); // 小地圖只在遊戲地圖內顯示
     this.mainFrame = 0; this.frameQueue = []; this.mainTickers.clear(); this.audioClock = 0; this.pageGen = 0; this.introFlashShownGen = -1; this.introMusicWanted = false; this.physicallyDown.clear();
     this.repeatRecoveryArmed = false; this.repeatRecoveryCodes.clear(); this.recoveryDeadline = 0; this.pendingCountertickExpire = 0;
     // 離場 LoaderPlugin shutdown 清 listener，舊 attempt 回呼永不觸發、
