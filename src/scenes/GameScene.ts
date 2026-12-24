@@ -10,7 +10,7 @@ import { FRAME_REG } from '../data/frameReg';
 import { TransformSystem } from '../systems/TransformSystem';
 import { audioMgr, PRI } from '../systems/AudioManager';
 import { ensureAudioFile } from '../systems/ensureAudio';
-import { clearSave, getSession, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, peekDiskStage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
+import { clearSave, getEncounterDoneForCount, getSession, markEncounterDoneForCount, hasUnincorporatedProgress, isStaleLineage, noteExternalProgress, peekDiskStage, resyncAfterExternalClear, resetSession, saveGame, saveStage, syncSession, SAVE_HERO_IDS } from '../systems/SaveManager';
 import { FLASH_BEN_LOADING, FLASH_POPUP, FLASH_WIN_SCREEN, POPUP_LOOP_FROM, playFlashAnim } from '../data/flashAnims';
 import { bootPending, drainBootPending, evictLoaderFile, isBootPendingActive, queuedLoaderFile } from './BootScene';
 import {
@@ -178,6 +178,12 @@ interface Enemy extends Phaser.Physics.Arcade.Sprite {
  * speed 為每幀 px（tempo 30fps），垂直乘 VERTICAL_SCALAR=0.8，斜向 0.7143（class_AIController 1_64.ls）。
  * 敵人影格已全數填入（char_* 匯出）；地圖 tile 決定種類（TILE_ENEMY_*=53~60）。
  */
+/**
+ * 用戶 2026-12-24 測試用開關：true 時一進大廳立即觸發 Boss 遭遇戰、
+ * Boss HP=10（方便測試）；正式版改 false 回到每完成 2 任務觸發 +
+ * 血量原 Boss 關 50%（正式邏輯已實作，開關切換即可）。
+ */
+const ENCOUNTER_TEST_MODE = true;
 const ENEMY_PARAMS = {
   bugbot:        { speed: 10, size: 30, range: 80,  power: 5,  health: 50 },
   nosebot:       { speed: 10, size: 30, range: 80,  power: 5,  health: 50 },
@@ -416,6 +422,9 @@ export class GameScene extends Phaser.Scene {
    * 才 showBossHealth（1_158.ls），WIN_GAME 不 hide、留到離場。 */
   private inBossLevel = false;
   private bossBarShown = false;
+  // 用戶 2026-12-24 新增偏離原版：Boss 大廳遭遇戰進行中（終端機/Boss 門
+  // 鎖定、Boss 血條顯示、BGM Boss 曲）；原版大廳無敵人，勿被還原洗掉
+  private encounterActive = false;
 
   private terminals = new Map<string, Phaser.Physics.Arcade.Image>();
   /** core 共用物件群組（預留擴充）：敵人 / 蒐集物（勳章、卡片）/ 可破壞炸藥桶 */
@@ -931,7 +940,7 @@ export class GameScene extends Phaser.Scene {
     this.pendingSfx = []; this.pendingCountertickExpire = 0; // 同上，mainFrame 歸零不孤兒補播（第132/136輪）
     this.mainTickers.clear();
     this.mission = null; this.badgesGot = 0; this.bossActive = false;
-    this.inBossLevel = false; this.bossBarShown = false;
+    this.inBossLevel = false; this.bossBarShown = false; this.encounterActive = false;
     this.completed = new Set(); this.score = 0;
     this.displayScore = 0; this.scoreTarget = 0; this.scoreStart = 0; this.scoreTicks = 0;
     this.comboIndex.clear(); this.cheatInvuln = false; this.winGameStarted = false;
@@ -3055,8 +3064,110 @@ export class GameScene extends Phaser.Scene {
         at(35 + 175, () => this.countdown());
       } else {
         at(35 + 100, () => this.countdown());
+        // 用戶 2026-12-24 新增偏離原版：首次完成第 2/4/6/8 個任務回大廳
+        // 觸發 Boss 遭遇戰（justBeat 才算、重打不觸發；同一進度只觸發
+        // 一次，存檔 encounterDoneForCount 防 F5 重觸發）。countdown
+        // （35+100 起、鎖 60）結束後才登場，彈窗/選單中由 tryStart 延後
+        if (!ENCOUNTER_TEST_MODE && count >= 2 && count < 10 && count % 2 === 0
+          && getEncounterDoneForCount() < count) {
+          const encCount = count;
+          this.afterFrames(35 + 100 + 60, () => this.tryStartEncounter(encCount));
+        }
       }
     });
+  }
+
+  /**
+   * 用戶 2026-12-24 新增偏離原版：Boss 大廳遭遇戰登場。
+   * ENCOUNTER! 橫幅（定版圖切上下半、原版滑入白閃 45f、b10_miss_window
+   * vol80 學 AWESOME!，無警報聲）-> Boss 落下固定落點 tile (102,45)
+   * （大廳中央水平走廊、事先決定避免卡牆）-> 血量原 Boss 關 50%、
+   * 攻擊/行為完全複用現有 Boss AI。登場期間終端機鎖定、BGM Boss 曲
+   * （music_bg1，同 Boss 關 factory 主題）。
+   */
+  private tryStartEncounter(encCount: number, testMode = false): void {
+    if (this.encounterActive || this.mission || this.inBossLevel) return;
+    // 彈窗開著/選單中不觸發：延後重試至大廳自由狀態（進度未標記不遺失）
+    if (this.popupAlien || this.worldFrozen || this.screenWait || this.settlePhase
+      || this.inputLocked()) {
+      this.afterFrames(15, () => this.tryStartEncounter(encCount, testMode));
+      return;
+    }
+    // 測試模式不查/不寫進度標記，避免污染正式觸發紀錄
+    if (!testMode && getEncounterDoneForCount() >= encCount) return; // 已觸發過不重複
+    if (!testMode) markEncounterDoneForCount(encCount); // 先標記防 F5/重入重觸發
+    this.encounterActive = true;
+    this.bossBarShown = false;
+    this.lastBossBucket = 50;
+    this.ensureBgmTrack('music_bg1');
+    this.playBgm('music_bg1'); // Boss 曲（同 startBoss）
+    this.showHudMessage('encounter', 45); // 含 b10_miss_window vol80
+    // 橫幅滑入後 Boss 自落點上方落下（30f tween，落下期間不攻擊）
+    this.afterFrames(20, () => {
+      if (!this.encounterActive) return; // 期間已結束（玩家死亡等）
+      const landX = 102 * TILE_SIZE + TILE_SIZE / 2;
+      const landY = 45 * TILE_SIZE + TILE_SIZE / 2;
+      this.spawnBossAt(landX, landY - 320);
+      const boss = this.bossRef;
+      if (!boss) return;
+      boss.hp = ENCOUNTER_TEST_MODE ? 10 : ENEMY_PARAMS.boss.health / 2; // 正式：原 Boss 關 50%；測試：10
+      boss.maxHp = boss.hp;
+      boss.setData('encounterDrop', true);
+      (boss.body as Phaser.Physics.Arcade.Body).enable = false;
+      this.tweens.add({
+        targets: boss, y: landY, duration: 1000, ease: 'Quad.easeIn',
+        onComplete: () => {
+          if (!boss.active) return;
+          boss.setData('encounterDrop', false);
+          (boss.body as Phaser.Physics.Arcade.Body).enable = true;
+          this.initBossAI(boss); // 落地才開始決策（初始延遲照原版）
+        },
+      });
+    });
+  }
+
+  /** 用戶新增遭遇戰擊退結算：照原版 AWESOME 規律（停 BGM +
+   * b10_game_win vol60、20f 後 AWESOME! 含 b10_miss_window），
+   * 掉能量球回血；不進 WIN_GAME、不清存檔、不給任務進度獎勵。
+   * 之後 BGM 回大廳曲、終端機解鎖（encounterActive 清除）。 */
+  private onEncounterBossDefeated(bx: number, by: number): void {
+    audioMgr(this).stopSound('boss_spin');
+    this.stopMusic();
+    this.playOneShotSfx('b10_game_win', 60, PRI.UNINTERRUPTIBLE);
+    this.afterFrames(20, () => this.showHudMessage('awesome', 45));
+    // 掉能量球（現有 healOrbs + setupPickup launch 機制，落點 Boss 位置）
+    const key = this.textures.exists('energy_01') ? 'energy_01' : this.coreTexture('orb-heal');
+    const orb = this.healOrbs.create(bx, by, key) as Phaser.Physics.Arcade.Sprite;
+    orb.setOrigin(0.5, 0.5).setDepth(by);
+    if (key === 'energy_01') this.startFxAnim(orb, 'energy-orb');
+    this.setupPickup(orb as unknown as Phaser.Physics.Arcade.Image, bx, by, true);
+    orb.setData('objSeq', this.objSeqCounter++);
+    orb.setData('latePickup', 'energy');
+    this.hidePendingSpawn(orb as unknown as Phaser.GameObjects.Image);
+    saveGame(this.completed, this.score); // 擊退分數入存檔（進度不變）
+    this.afterFrames(20 + 45, () => {
+      this.encounterActive = false;
+      this.bossBarShown = false;
+      this.playBgm('music_bg3'); // 回大廳曲
+    });
+  }
+
+  /** 用戶新增遭遇戰：玩家死亡結束遭遇（Boss 消失、終端機解鎖、
+   * bgmKey 回大廳曲供重生補播；不扣進度，重生照大廳死亡流程） */
+  private endEncounterOnPlayerDeath(): void {
+    this.encounterActive = false;
+    this.bossBarShown = false;
+    audioMgr(this).stopSound('boss_spin');
+    const boss = this.bossRef;
+    if (boss?.active) {
+      const whirl = boss.getData('whirl') as Phaser.GameObjects.Image | undefined;
+      if (whirl) whirl.destroy();
+      this.tweens.killTweensOf(boss);
+      boss.destroy();
+    }
+    this.bossRef = null;
+    this.enemyShots.clear(true, true);
+    this.bgmKey = 'music_bg3'; // 重生補播大廳曲（startPlayerHit onComplete）
   }
 
   private startBoss(): void {
@@ -3177,9 +3288,12 @@ export class GameScene extends Phaser.Scene {
         }
         return;
       }
+      const bx = e.x; const by = e.y;
       e.destroy();
       if (this.bossRef === e) this.bossRef = null; // unloadLevel 清 boss（1_158.ls:1208）
-      this.onBossDefeated(); // game.bossDead() -> GAMESTATE_WIN_GAME
+      // 用戶新增遭遇戰：擊退不進 WIN_GAME、不清存檔，走 AWESOME 結算
+      if (this.encounterActive) this.onEncounterBossDefeated(bx, by);
+      else this.onBossDefeated(); // game.bossDead() -> GAMESTATE_WIN_GAME
     });
   }
 
@@ -3830,7 +3944,8 @@ export class GameScene extends Phaser.Scene {
       // 原版得分：敵人死亡動作 age1 awardPoints(1000)（1_58/1_206/1_211/1_216/1_221/1_232/1_237.ls）、
       // Boss 死亡動作第 1 幀 awardPoints(1000000)（1_135.ls）。原版敵人不掉能量球
       // （能量球只來自地圖 TILE_PICKUP_ENERGY 與可破壞物 launch）。
-      this.score += wasBoss ? 1000000 : 1000;
+      // 用戶新增遭遇戰：Boss 血量 50%，擊退分數比照一半 500000（助理定值）
+      this.score += wasBoss ? (this.encounterActive ? 500000 : 1000000) : 1000;
       if (wasBoss) {
         this.bossDeathSequence(e, overdue);
         return;
@@ -3943,6 +4058,9 @@ export class GameScene extends Phaser.Scene {
     // forceDead：pending DEAD 登記後消費前補血不取消死亡（原版
     // queueAction DEAD 下一幀無條件 setAction，補血不抹消）（第147輪）
     if (this.player.hp <= 0 || forceDead) {
+      // 用戶新增遭遇戰：玩家死亡即結束遭遇（Boss 消失、終端機解鎖、
+      // BGM 回大廳曲由重生補播 bgmKey）；重生流程照現有大廳死亡
+      if (this.encounterActive) this.endEncounterOnPlayerDeath();
       // 外星人 dead reset 先 setState(STATE_TIME_UP) 播 hero_sel，再 b10_death
       //（1_122.ls:35-36）；age13 影子縮小為 CHAR_SIZE[BEN]*2
       if (this.player.form) {
@@ -4117,6 +4235,10 @@ export class GameScene extends Phaser.Scene {
   'bossunlock': { inTop: [-2, 74, 149, 225], inBot: [599, 523, 446, 370], holdTop: [300, 195], holdBot: [294, 206], outTop: [300, 360, 420, 480, 540, 600], outBot: [294, 235, 177, 118, 60, 1] },
   'congratulations': { inTop: [61, 121, 181, 241], inBot: [550, 486, 422, 358], holdTop: [301, 193], holdBot: [294, 205], outTop: [301, 361, 421, 481, 541, 601], outBot: [294, 235, 176, 117, 58, -1] },
   'continue': { inTop: [59, 119, 179, 239], inBot: [550, 486, 422, 358], holdTop: [299, 194], holdBot: [294, 205], outTop: [299, 359, 419, 479, 539, 599], outBot: [294, 235, 176, 117, 58, -1] },
+  // 用戶新增 ENCOUNTER!：定格上下半同中心 x=300、上半頂 y=190、下半頂
+  // y=206（reg origin (0.5,0) 見 MSG_REG），完全接合無接縫；滑入/滑出
+  // 位移比照 awesome（上左入下右入），勿套原版 loc 差 -6px 會錯開
+  'encounter': { inTop: [60, 120, 180, 240], inBot: [556, 492, 428, 364], holdTop: [300, 190], holdBot: [300, 206], outTop: [300, 360, 420, 480, 540, 600], outBot: [300, 241, 182, 123, 64, 5] },
   'findmore': { inTop: [59, 119, 179, 239], inBot: [550, 486, 422, 358], holdTop: [299, 194], holdBot: [294, 205], outTop: [299, 359, 419, 479, 539, 599], outBot: [294, 235, 176, 117, 58, -1] },
   'mastered': { inTop: [59, 119, 179, 239], inBot: [551, 487, 423, 359], holdTop: [299, 193], holdBot: [295, 205], outTop: [299, 359, 419, 479, 539, 599], outBot: [295, 236, 177, 118, 59, 0] },
   'misscomp': { inTop: [15, 88, 161, 233], inBot: [587, 515, 443, 372], holdTop: [306, 195], holdBot: [300, 206], outTop: [306, 362, 417, 473, 528, 584], outBot: [300, 240, 180, 121, 61, 1] },
@@ -4162,6 +4284,10 @@ export class GameScene extends Phaser.Scene {
     'ingame_congratulations_bottom': [191 / 382, 6 / 12],
     'ingame_congratulations_top': [191 / 382, 6 / 12],
     'ingame_continue_bottom': [197 / 392, 5 / 11],
+    // 用戶新增 ENCOUNTER! 上下半（238x16 / 238x15）：origin (0.5,0)，
+    // holdTop (300,190)/holdBot (300,206) 即上半頂190、下半頂206接合
+    'ingame_encounter_bottom': [0.5, 0],
+    'ingame_encounter_top': [0.5, 0],
     'ingame_continue_top': [196 / 393, 6 / 12],
     'ingame_findmore_bottom': [241 / 481, 5 / 11],
     'ingame_findmore_top': [240 / 482, 6 / 12],
@@ -4545,7 +4671,7 @@ export class GameScene extends Phaser.Scene {
       } else if (o.kind === 'marker' && o.heroId) {
         // handleCollision（1_113.ls:132-148）：not isBusy 才設 touched，
         // IDLE->ACTIVE；開窗在下一幀 markerUpdate（updateObjects）
-        if (!this.mission && !this.inBossLevel && !playerBusy
+        if (!this.mission && !this.inBossLevel && !this.encounterActive && !playerBusy
           && this.playerTouched(o.x, o.y, 60)) {
           const l = this.markerLatch.get(o.heroId)
             ?? { state: 'idle' as const, touched: false };
@@ -4556,7 +4682,7 @@ export class GameScene extends Phaser.Scene {
       } else if (o.kind === 'door') {
         // class_BossDoor（1_133.ls）：touchedAt 初值 0、無首次豁免，
         // 冷卻 300f；開門只 setState，本幀碰撞跑完才 startBoss
-        if (!this.mission && !this.inBossLevel && !playerBusy
+        if (!this.mission && !this.inBossLevel && !this.encounterActive && !playerBusy
           && this.playerTouched(o.x, o.y, 40)
           && this.logicalFrame() - this.levelStartFrame - this.bossDoorMsgAt > 300) { // 讀寫同 logical（第127輪），否則冷卻早 1-2 幀觸發
           // 走動中閒置閘門不套用 resync：觸門前強制同步一次，免他分頁
@@ -6003,6 +6129,12 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateBoss(e: Enemy, aiSteps: number): void {
+    // 用戶新增遭遇戰落下期間：不決策不攻擊（tween 落地後清除旗標）
+    if (e.getData('encounterDrop')) {
+      if (e.getData('pendingSpawn')) { e.setData('pendingSpawn', false); e.setVisible(true); }
+      e.setVelocity(0, 0);
+      return;
+    }
     // 與一般敵人共用 aiClock 步數（原版 updateAI/updateEnemies 同一邏輯幀
     // 1_158.ls）；自有累積器相位會與 aiClock 永久錯位，故不另設 bossClock
     if (e.getData('pendingSpawn')) { e.setData('pendingSpawn', false); e.setVisible(true); }
@@ -6650,6 +6782,9 @@ export class GameScene extends Phaser.Scene {
     }
     this.fadeAllFromBlack(20); // GAMESTATE_INTRO：HUD.fadeAllFromBlack(20)
     this.events.emit('map-changed', id);
+    // 測試模式（ENCOUNTER_TEST_MODE）：一進大廳立即觸發遭遇戰；
+    // tryStartEncounter 會等彈窗/選單/輸入鎖結束才登場
+    if (ENCOUNTER_TEST_MODE && id === 'lobby') this.tryStartEncounter(0, true);
   }
 
   /**
@@ -6776,6 +6911,9 @@ export class GameScene extends Phaser.Scene {
     }
     this.fadeAllFromBlack(20); // GAMESTATE_INTRO：HUD.fadeAllFromBlack(20)
     this.events.emit('map-changed', id);
+    // 測試模式（ENCOUNTER_TEST_MODE）：一進大廳立即觸發遭遇戰；
+    // tryStartEncounter 會等彈窗/選單/輸入鎖結束才登場
+    if (ENCOUNTER_TEST_MODE && id === 'lobby') this.tryStartEncounter(0, true);
   }
 
   /** 依原版 tile 位置生成敵人（參數照 CHAR_*，生成即真影格 ready 首幀） */
@@ -7664,10 +7802,10 @@ export class GameScene extends Phaser.Scene {
     });
     // bossActive latch（1_158.ls:471-482）：PLAY 中控制器離開 IDLE 才
     // showBossHealth（含 idle 受擊->WAITING、approach 失敗回 IDLE 不亮）
-    if (this.inBossLevel && this.bossRef?.active && this.bossRef.bossState
+    if ((this.inBossLevel || this.encounterActive) && this.bossRef?.active && this.bossRef.bossState
       && this.bossRef.bossState !== 'idle'
       && !this.inputLocked() && !this.settlePhase) this.bossBarShown = true;
-    const showBoss = this.bossBarShown && this.inBossLevel;
+    const showBoss = this.bossBarShown && (this.inBossLevel || this.encounterActive);
     if (this.textures.exists('hud_text_boss') && this.bossLabel.texture.key !== 'hud_text_boss') {
       this.bossLabel.setTexture('hud_text_boss');
       this.setRegOrigin(this.bossLabel, 23, 4);

@@ -666,6 +666,7 @@ export class BootScene extends Phaser.Scene {
       'ready','go','bigGO','awesome','misscomp','mastered','progress','tryagain',
       'missionfail','timeup','bossdefeat','bossunlock','bosslocked','congratulations',
       'continue','findmore','allcomplete', // newhero 原版死碼（僅資產註冊、無 filmLoop/呼叫）停載，檔案保留
+      'encounter', // 用戶 2026-12-24 新增偏離原版：Boss 大廳遭遇戰橫幅（字體庫拚字定版切上下半）
       '1of','2of','3of','4of','5of','6of','7of','8of','9of',
     ]) {
       this.load.image(`ingame_${name}_top`, `assets/hud/ingame_${name}_top.png`);

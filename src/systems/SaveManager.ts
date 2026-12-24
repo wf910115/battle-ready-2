@@ -61,6 +61,9 @@ const KEY = 'e.Jz18@$'; // class_SaveManager new（1_91.ls）
 const EPOCH_KEY = 'Ben10_BattleReady_epoch';
 const STAGE_KEY = 'Ben10_BattleReady_stage';
 const STAGE2_COMPLETED_KEY = 'Ben10_BattleReady_stage2completed';
+// 用戶 2026-12-24 新增偏離原版：Boss 大廳遭遇戰已觸發進度（另存 key
+// 不動原版主存檔格式，比照 STAGE_KEY；舊存檔無此 key 等效 0）
+const ENCOUNTER_KEY = 'Ben10_BattleReady_encounterDoneForCount';
 let baselineEpoch: string | null = null; // lastSubmitted 所屬 epoch
 let lastSubmitted: { completed: Set<string>; points: number } | null = null;
 let externalClearPending = false;
@@ -300,6 +303,7 @@ export function clearSave(): void {
   try { localStorage.removeItem(FILE_NAME); } catch { /* 安全 fallback */ }
   try { localStorage.removeItem(STAGE_KEY); } catch { /* 同上 */ }
   try { localStorage.removeItem(STAGE2_COMPLETED_KEY); } catch { /* 同上 */ }
+  try { localStorage.removeItem(ENCOUNTER_KEY); } catch { /* 同上（遭遇戰進度隨清檔重置） */ }
   // 第一次 bump quota 失敗才在 remove 釋放空間後重試（正常路徑零
   // 變化、不動 baseline/雙 bump 語意）；重試佔用 extra 釋放空間，
   // 主檔全零仍寫得進（剛 remove），最差 extra 重寫失敗=缺席等效 []
@@ -570,4 +574,23 @@ export function resetSession(): void {
   baselineEpoch = readEpoch();
   externalClearPending = false;
   externalProgressPending = false;
+}
+
+/**
+ * 用戶 2026-12-24 新增偏離原版：Boss 大廳遭遇戰已觸發的最大完成數
+ * （2/4/6/8）。另存 key 不動原版主存檔；無 key/損壞回 0（舊存檔相容），
+ * 永不 throw（安全 fallback）。
+ */
+export function getEncounterDoneForCount(): number {
+  try {
+    const v = parseInt(localStorage.getItem(ENCOUNTER_KEY) ?? '0', 10);
+    return Number.isFinite(v) && v >= 0 && v <= 10 ? v : 0;
+  } catch { return 0; }
+}
+export function markEncounterDoneForCount(count: number): void {
+  try {
+    if (count > getEncounterDoneForCount()) {
+      localStorage.setItem(ENCOUNTER_KEY, String(count));
+    }
+  } catch { /* 寫入失敗只略過，最差重觸發一次，不崩潰 */ }
 }
