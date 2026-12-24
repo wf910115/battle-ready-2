@@ -3110,8 +3110,8 @@ export class GameScene extends Phaser.Scene {
     this.encounterActive = true;
     this.bossBarShown = false;
     this.lastBossBucket = 50;
-    this.ensureBgmTrack('music_bg1');
-    this.playBgm('music_bg1'); // Boss 曲（同 startBoss）
+    this.ensureBgmTrack('music_bg2');
+    this.playBgm('music_bg2'); // 遭遇戰曲：Rafters 主題（用戶 2026-12-24 指定，循環）
     this.showHudMessage('encounter', 45); // 含 b10_miss_window vol80
     // 橫幅滑入後 Boss 自落點上方落下（30f tween，落下期間不攻擊）
     this.afterFrames(20, () => {
@@ -4053,7 +4053,7 @@ export class GameScene extends Phaser.Scene {
     if (this.player.hp <= 0 || forceDead) {
       // 用戶新增遭遇戰（2026-12-24 更正）：玩家死亡不結束遭遇，
       // Boss 與血條保留、血量不重置，玩家滿血重生後繼續打；
-      // BGM 維持 Boss 曲（bgmKey=music_bg1，重生補播）
+      // BGM 維持遭遇戰曲（bgmKey=music_bg2，重生補播）
       // 外星人 dead reset 先 setState(STATE_TIME_UP) 播 hero_sel，再 b10_death
       //（1_122.ls:35-36）；age13 影子縮小為 CHAR_SIZE[BEN]*2
       if (this.player.form) {
