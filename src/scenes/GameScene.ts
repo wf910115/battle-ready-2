@@ -425,6 +425,9 @@ export class GameScene extends Phaser.Scene {
   // 用戶 2026-12-24 新增偏離原版：Boss 大廳遭遇戰進行中（終端機/Boss 門
   // 鎖定、Boss 血條顯示、BGM Boss 曲）；原版大廳無敵人，勿被還原洗掉
   private encounterActive = false;
+  // 用戶 2026-12-24：ENCOUNTER! 順序在 CONTINUE TRAINING 之後（開場
+  // continue 60f + countdown 結束才登場），此前 tryStart 一律延後
+  private encounterNotBeforeFrame = 0;
 
   private terminals = new Map<string, Phaser.Physics.Arcade.Image>();
   /** core 共用物件群組（預留擴充）：敵人 / 蒐集物（勳章、卡片）/ 可破壞炸藥桶 */
@@ -1499,6 +1502,10 @@ export class GameScene extends Phaser.Scene {
       && badgeCfg.perMission >= 1 && badgeCfg.perMission <= 10
       ? badgeCfg.perMission : 10;
     if (this.stageAliens().every((a) => this.completed.has(a.id))) this.ensureWinFlash(); // 已全破存檔：Boss/WIN 在即
+    // ENCOUNTER! 在 CONTINUE TRAINING 之後：開場序列（continue 路徑
+    // 35+75+60、一般路徑 35+60）結束前遭遇戰不登場
+    this.encounterNotBeforeFrame = this.logicalFrame()
+      + ((sess.firstPlay && sess.points > 0) ? 35 + 75 + 60 : 35 + 60);
     this.loadMap('lobby');
     // GAMESTATE_INTRO 35 幀（1_158.ls）：firstPlay 且 points>0（有存檔進度）
     // 先進 GAMESTATE_CONTINUE_TRAINING（continuetraining 60f、75f 後 COUNTDOWN），
@@ -3088,7 +3095,10 @@ export class GameScene extends Phaser.Scene {
   private tryStartEncounter(encCount: number, testMode = false): void {
     if (this.encounterActive || this.mission || this.inBossLevel) return;
     // 彈窗開著/選單中不觸發：延後重試至大廳自由狀態（進度未標記不遺失）
-    if (this.popupAlien || this.worldFrozen || this.screenWait || this.settlePhase
+    // ENCOUNTER! 順序在 CONTINUE TRAINING 之後：開場序列未完或有橫幅
+    // 播放中（msgState）一律延後，不搶在 continue 前面
+    if (this.logicalFrame() < this.encounterNotBeforeFrame || this.msgState
+      || this.popupAlien || this.worldFrozen || this.screenWait || this.settlePhase
       || this.inputLocked()) {
       this.afterFrames(15, () => this.tryStartEncounter(encCount, testMode));
       return;
