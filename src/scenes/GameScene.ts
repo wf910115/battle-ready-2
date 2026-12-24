@@ -181,9 +181,10 @@ interface Enemy extends Phaser.Physics.Arcade.Sprite {
 /**
  * 用戶 2026-12-24 測試用開關：true 時一進大廳立即觸發 Boss 遭遇戰、
  * Boss HP=10（方便測試）；正式版改 false 回到每完成 2 任務觸發 +
- * 血量原 Boss 關 50%（正式邏輯已實作，開關切換即可）。
+ * 血量 700（用戶 2026-12-24 試玩後定，原 50%=500 改 700）。
+ * 2026-12-24 用戶試玩確認沒問題，已切回正式版 false。
  */
-const ENCOUNTER_TEST_MODE = true;
+const ENCOUNTER_TEST_MODE = false;
 const ENEMY_PARAMS = {
   bugbot:        { speed: 10, size: 30, range: 80,  power: 5,  health: 50 },
   nosebot:       { speed: 10, size: 30, range: 80,  power: 5,  health: 50 },
@@ -3120,7 +3121,7 @@ export class GameScene extends Phaser.Scene {
       this.spawnBossAt(landX, landY - 320);
       const boss = this.bossRef;
       if (!boss) return;
-      boss.hp = ENCOUNTER_TEST_MODE ? 10 : ENEMY_PARAMS.boss.health / 2; // 正式：原 Boss 關 50%；測試：10
+      boss.hp = ENCOUNTER_TEST_MODE ? 10 : 700; // 正式：700（用戶 2026-12-24 定）；測試：10
       boss.maxHp = boss.hp;
       boss.setData('encounterDrop', true);
       (boss.body as Phaser.Physics.Arcade.Body).enable = false;
