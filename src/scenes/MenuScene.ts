@@ -449,7 +449,7 @@ export class MenuScene extends Phaser.Scene {
     this.blackFade(); // score 每畫面開頭 black 4 幀（depth 最上層）
 
     if (page === 'title') {
-      // Battle Ready II 新 PLAY 頁（2026-12-25 用戶定）：600x443 完整置中、無 PLAY 按鈕、任意鍵/點擊進下一幕
+      // Battle Ready II 新 PLAY 頁（2026-12-25 用戶定）：600x443 完整置中、無 PLAY 按鈕、任意鍵/點擊進下一幕 v2
       this.scale.resize(600, 443);
       this.img(300, 221, 'gui-cover2');
       const hint = this.add.text(300, 375, 'Press any key or click anywhere', { fontFamily: 'Arial, Helvetica, sans-serif', fontSize: '20px', color: '#ffffff', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setAlpha(1).setDepth(9999);
