@@ -395,7 +395,7 @@ export class BootScene extends Phaser.Scene {
     // cover (300,200) ch3 滿版、omni_load_01 與 omni_loadbar_01~10 loc (309,346)
     // （與標題 play 錶盤同位）、bars = integer(ratio * 10)（Lingo integer 四捨五入）。
     // cover 須先載入才顯示，故排在載入清單最前、progress 回呼中補上（底層）。
-    this.cameras.main.setBackgroundColor('#000000'); this.scale.resize(600,443); // loading 用 PLAY 頁圖、無轉盤（2026-12-26 用戶定）
+    this.cameras.main.setBackgroundColor('#000000');
     const LOADBAR_REG: [number, number, number, number][] = [ // [regX, regY, w, h]
       [-2, 40, 21, 11], [-22, 31, 17, 20], [-34, 11, 7, 23], [-21, -12, 18, 21],
       [-2, -30, 22, 11], [22, -30, 21, 11], [38, -12, 17, 21], [40, 10, 7, 21],
@@ -467,11 +467,11 @@ export class BootScene extends Phaser.Scene {
       if (startRatio === null) startRatio = ratio;
       const f = startRatio < 1 ? (ratio - startRatio) / (1 - startRatio) : 1;
       if (f > currRatio) currRatio = f;
-      if (!loadCover && (this.textures.exists('gui-cover2')||this.textures.exists('gui-cover'))) {
-        loadCover = this.add.image(300, 221, this.textures.exists('gui-cover2')?'gui-cover2':'gui-cover').setDepth(-1);
+      if (!loadCover && this.textures.exists('gui-cover')) {
+        loadCover = this.add.image(300, 200, 'gui-cover').setDepth(-1);
       }
       if (!loadFace && this.textures.exists('gui-omni_load_01')) {
-        loadFace = this.add.image(309, 346, 'gui-omni_load_01').setOrigin(40 / 81, 40 / 81).setVisible(false);
+        loadFace = this.add.image(309, 346, 'gui-omni_load_01').setOrigin(40 / 81, 40 / 81);
       }
       const bars = Math.round(currRatio * 10); // integer() 四捨五入（1_98.ls）
       LOADBAR_REG.forEach(([rx, ry, w, h], i) => {
@@ -479,7 +479,7 @@ export class BootScene extends Phaser.Scene {
         if (!loadSegs[i] && this.textures.exists(key)) {
           loadSegs[i] = this.add.image(309, 346, key).setOrigin(rx / w, ry / h);
         }
-        loadSegs[i]?.setVisible(false);
+        loadSegs[i]?.setVisible(i < bars);
       });
     });
 

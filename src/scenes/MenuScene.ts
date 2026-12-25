@@ -98,7 +98,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
-    const gp=navigator.getGamepads?.().find(g=>g); const pa=!!gp?.buttons[0]?.pressed; if(pa&&!this.padPrevA&&this.page==='title'){this.scale.resize(600,400);this.goNext();} this.padPrevA=pa;
+    const gp=navigator.getGamepads?.().find(g=>g); const pa=!!gp?.buttons[0]?.pressed; if(pa&&!this.padPrevA&&this.page==='title'){this.goNext();} this.padPrevA=pa;
     this.audioClock = Math.min(this.audioClock + delta, 3 * (1000 / 30)); // MAX_STEPS 3，丟棄 backlog
     // 每 render 最多 1 主步（第145輪，比照彈窗第143輪）：Menu 無
     // gameplay，intro_anim 尾段/黑幕/文字 blend 皆 1 幀/格短幀，
@@ -449,15 +449,10 @@ export class MenuScene extends Phaser.Scene {
     this.blackFade(); // score 每畫面開頭 black 4 幀（depth 最上層）
 
     if (page === 'title') {
-      // Battle Ready II 新 PLAY 頁（2026-12-25 用戶定）：600x443 完整置中、無 PLAY 按鈕、任意鍵/點擊進下一幕 v2
-      this.scale.resize(600, 443);
-      this.img(300, 221, 'gui-cover2');
-      const hint = this.add.text(300, 375, 'Press any key or click anywhere', { fontFamily: 'Arial, Helvetica, sans-serif', fontSize: '20px', color: '#ffffff', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setAlpha(1).setDepth(9999);
-      this.tweens.add({ targets: hint, alpha: 0.45, duration: 700, yoyo: true, repeat: -1 });
-      const adv = () => { if (this.page === 'title') { this.scale.resize(600, 400); this.goNext(); } };
+      // 回歸原版 PLAY 頁（2026-12-26 用戶定）：舊圖+PLAY 圖標，另加任意鍵/點擊進下一幕（無提示字）
+      const adv = () => { if (this.page === 'title') this.goNext(); };
       this.input.once('pointerdown', adv);
       this.input.keyboard!.once('keydown', adv);
-      return;
       // anim_play_button filmLoop 16f 不循環（filmloop-frames.md）：
       // omni_load_03(3f) -> omni_load_04(3f) -> omni_load_05(10f 停住)，
       // loc (309,346)、81x81 原尺寸、reg (40,40)
