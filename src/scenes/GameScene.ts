@@ -5196,17 +5196,18 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
-    { const gp=navigator.getGamepads?.()[0] ?? Array.from(navigator.getGamepads?.()??[]).find(Boolean);
+    { const pk=(code:string,key:string,down:boolean)=>{const e=new KeyboardEvent(down?'keydown':'keyup',{code,key,bubbles:true});const kc:Record<string,number>={KeyX:88,Space:32,Escape:27};Object.defineProperty(e,'keyCode',{value:kc[code]});Object.defineProperty(e,'which',{value:kc[code]});window.dispatchEvent(e);};
+      const gp=navigator.getGamepads?.()[0] ?? Array.from(navigator.getGamepads?.()??[]).find(Boolean);
       if(gp){ const dz=0.35, ax=gp.axes[0]??0, ay=gp.axes[1]??0;
         this.padVX=ax>dz?1:ax<-dz?-1:0; this.padVY=ay>dz?1:ay<-dz?-1:0;
         const x=!!gp.buttons[2]?.pressed, rt=(gp.buttons[7]?.value??0)>0.3;
-        if(x&&!this.padPrevX) window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyX',key:'x'}));
-        if(!x&&this.padPrevX) window.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyX',key:'x'}));
-        if(rt&&!this.padPrevRT&&(this.screenWait||this.popupAlien)) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space',key:' '}));
+        if(x&&!this.padPrevX) pk('KeyX','x',true);
+        if(!x&&this.padPrevX) pk('KeyX','x',false);
+        if(rt&&!this.padPrevRT&&(this.screenWait||this.popupAlien)) pk('Space',' ',true);
         const a=!!gp.buttons[0]?.pressed, b=!!gp.buttons[1]?.pressed;
-        if(a&&!this.padPrevA) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space',key:' '}));
-        if(!a&&this.padPrevA) window.dispatchEvent(new KeyboardEvent('keyup',{code:'Space',key:' '}));
-        if(b&&!this.padPrevB) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Escape',key:'Escape'}));
+        if(a&&!this.padPrevA) pk('Space',' ',true);
+        if(!a&&this.padPrevA) pk('Space',' ',false);
+        if(b&&!this.padPrevB) pk('Escape','Escape',true);
         this.padPrevA=a; this.padPrevB=b;
         this.padPrevX=x; this.padPrevRT=rt; this.padAttack=rt;
       } else { this.padVX=0; this.padVY=0; this.padAttack=false; } }
