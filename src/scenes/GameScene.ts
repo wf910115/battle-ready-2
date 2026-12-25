@@ -556,7 +556,7 @@ export class GameScene extends Phaser.Scene {
   private badgesPerMission = 10;
   private skillCd = 0;
   private attackQueued = false; // keydown-SPACE
-  private padPrevX=false; private padPrevRT=false; private padVX=0; private padVY=0; private padAttack=false; // 手把：左搖桿移動/X變身/RT攻擊（用戶2026-12-25） 佇列至 update 輪詢點消費（1_76/1_89.ls）
+  private padPrevX=false; private padPrevRT=false; private padPrevA=false; private padPrevB=false; private padVX=0; private padVY=0; private padAttack=false; // 手把：左搖桿移動/X變身/RT攻擊（用戶2026-12-25） 佇列至 update 輪詢點消費（1_76/1_89.ls）
   // 攻擊 action 世代：受擊/死亡中斷攻擊（ACTION_PRIORITY HIT3/DEAD6 > ATTACK2，
   // 1_158.ls；setAction 先 stop 舊 action 1_69.ls）時遞增，取消尚未觸發的 age 回呼
   private attackSeq = 0;
@@ -5203,6 +5203,11 @@ export class GameScene extends Phaser.Scene {
         if(x&&!this.padPrevX) window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyX',key:'x'}));
         if(!x&&this.padPrevX) window.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyX',key:'x'}));
         if(rt&&!this.padPrevRT&&(this.screenWait||this.popupAlien)) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space',key:' '}));
+        const a=!!gp.buttons[0]?.pressed, b=!!gp.buttons[1]?.pressed;
+        if(a&&!this.padPrevA) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space',key:' '}));
+        if(!a&&this.padPrevA) window.dispatchEvent(new KeyboardEvent('keyup',{code:'Space',key:' '}));
+        if(b&&!this.padPrevB) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Escape',key:'Escape'}));
+        this.padPrevA=a; this.padPrevB=b;
         this.padPrevX=x; this.padPrevRT=rt; this.padAttack=rt;
       } else { this.padVX=0; this.padVY=0; this.padAttack=false; } }
     updateMinimap(this.player.x, this.player.y); // 小地圖紅點即時跟隨玩家
