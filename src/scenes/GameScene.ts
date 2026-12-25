@@ -555,7 +555,8 @@ export class GameScene extends Phaser.Scene {
   private terminalLabels: Phaser.GameObjects.Image[] = [];
   private badgesPerMission = 10;
   private skillCd = 0;
-  private attackQueued = false; // keydown-SPACE 佇列至 update 輪詢點消費（1_76/1_89.ls）
+  private attackQueued = false; // keydown-SPACE
+  private padPrevX=false; private padPrevRT=false; private padVX=0; private padVY=0; private padAttack=false; // 手把：左搖桿移動/X變身/RT攻擊（用戶2026-12-25） 佇列至 update 輪詢點消費（1_76/1_89.ls）
   // 攻擊 action 世代：受擊/死亡中斷攻擊（ACTION_PRIORITY HIT3/DEAD6 > ATTACK2，
   // 1_158.ls；setAction 先 stop 舊 action 1_69.ls）時遞增，取消尚未觸發的 age 回呼
   private attackSeq = 0;
@@ -5191,6 +5192,15 @@ export class GameScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
+    { const gp=navigator.getGamepads?.()[0] ?? Array.from(navigator.getGamepads?.()??[]).find(Boolean);
+      if(gp){ const dz=0.35, ax=gp.axes[0]??0, ay=gp.axes[1]??0;
+        this.padVX=ax>dz?1:ax<-dz?-1:0; this.padVY=ay>dz?1:ay<-dz?-1:0;
+        const x=!!gp.buttons[2]?.pressed, rt=(gp.buttons[7]?.value??0)>0.3;
+        if(x&&!this.padPrevX) window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyX',key:'x'}));
+        if(!x&&this.padPrevX) window.dispatchEvent(new KeyboardEvent('keyup',{code:'KeyX',key:'x'}));
+        if(rt&&!this.padPrevRT&&(this.screenWait||this.popupAlien)) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space',key:' '}));
+        this.padPrevX=x; this.padPrevRT=rt; this.padAttack=rt;
+      } else { this.padVX=0; this.padVY=0; this.padAttack=false; } }
     updateMinimap(this.player.x, this.player.y); // 小地圖紅點即時跟隨玩家
     this.stepLag = 0; this.fxDrainLag = 0; // 防呆：fxAfter 中央減 lag 的不變量（第125/134輪）
     // 多分頁外部清檔/他分頁推進即時同步：僅大廳閒置時套用（任務/Boss/結算/彈窗/
@@ -5359,7 +5369,7 @@ export class GameScene extends Phaser.Scene {
     // 故按住 Space 在 busy 結束後自動再攻擊（連發節奏=攻擊 action 長度），
     // busy 中按住不放開亦會在結束時觸發；放開（keyUp clearState）則不緩衝。
     // 攻擊優先於移動：useSkill 成功後 player.busy，下方移動區塊自動跳過。
-    if ((this.keys.SPACE.isDown || this.attackQueued) && !this.screenWait && !this.popupAlien) this.useSkill();
+    if ((this.keys.SPACE.isDown || this.padAttack || this.attackQueued) && !this.screenWait && !this.popupAlien) this.useSkill();
     this.attackQueued = false;
 
     if (!this.transform.busy && !this.player.busy && !this.popupAlien && !this.inputLocked()) {
@@ -5370,10 +5380,10 @@ export class GameScene extends Phaser.Scene {
       while (this.playerClock >= 1000 / 30) {
         this.playerClock -= 1000 / 30;
         stepped = true;
-        const vx =
+        const vx = this.padVX ||
           (this.keys.RIGHT.isDown || this.keys.D.isDown ? 1 : 0) -
           (this.keys.LEFT.isDown || this.keys.A.isDown ? 1 : 0);
-        const vy =
+        const vy = this.padVY ||
           (this.keys.DOWN.isDown || this.keys.S.isDown ? 1 : 0) -
           (this.keys.UP.isDown || this.keys.W.isDown ? 1 : 0);
         if (vx || vy) {
