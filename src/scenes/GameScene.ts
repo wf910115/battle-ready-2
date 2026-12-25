@@ -272,7 +272,7 @@ const BREAKABLE_REG: Record<string, [number, number]> = {
  * origin 以 game cast Members.csv Registration Point / 圖尺寸換算。
  */
 const EFFECT_REG: Record<string, [number, number]> = {
-  'ben_swipe': [13 / 46, 59 / 17], // 用戶重繪小班拳頭對齊（2026-12-21 新去背圖；原版 reg(-1,42) 對重繪造型飄在拳下）
+  'ben_swipe': [7 / 46, 54 / 17], // 用戶重繪小班拳頭對齊（2026-12-21 新去背圖；原版 reg(-1,42) 對重繪造型飄在拳下）
   'object_exp_001': [0.5122, 0.3462],
   'object_exp_002': [0.5667, 0.4516],
   'object_exp_003': [0.4571, 0.4935],
