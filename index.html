@@ -12,8 +12,9 @@
 .tbtn:active{background:rgba(220,220,220,.65)}
 #t-up{left:84px;bottom:152px}#t-down{left:84px;bottom:16px}#t-left{left:16px;bottom:84px}#t-right{left:152px;bottom:84px}
 #t-atk{right:16px;bottom:84px;width:76px;height:76px;border-radius:50%;font-size:15px}
-#t-x{right:108px;bottom:16px;width:76px;height:76px;border-radius:50%;font-size:15px}}</style>
-</head><body><div id="game"></div><div id="minimap"><div id="minimap-wrap"><img id="minimap-img" alt="" /><div id="minimap-dot"></div></div></div><div id="touch"><div class="tbtn" id="t-up">▲</div><div class="tbtn" id="t-down">▼</div><div class="tbtn" id="t-left">◀</div><div class="tbtn" id="t-right">▶</div><div class="tbtn" id="t-atk">ATK</div><div class="tbtn" id="t-x">X</div></div><script type="module" src="/src/main.ts"></script><script>
+#t-x{right:108px;bottom:16px;width:76px;height:76px;border-radius:50%;font-size:15px}}#rotate{display:none}
+@media(pointer:coarse) and (orientation:portrait){#rotate{display:flex;position:fixed;inset:0;background:rgba(0,0,0,.85);color:#fff;z-index:20;align-items:center;justify-content:center;font-size:22px;text-align:center;padding:24px}}</style>
+</head><body><div id="game"></div><div id="minimap"><div id="minimap-wrap"><img id="minimap-img" alt="" /><div id="minimap-dot"></div></div></div><div id="rotate">Please rotate your device.<br>Landscape mode only.</div><div id="touch"><div class="tbtn" id="t-up">▲</div><div class="tbtn" id="t-down">▼</div><div class="tbtn" id="t-left">◀</div><div class="tbtn" id="t-right">▶</div><div class="tbtn" id="t-atk">ATK</div><div class="tbtn" id="t-x">X</div></div><script type="module" src="/src/main.ts"></script><script>
 // 整數倍放大：600x400 原生畫面以 1x/2x/3x 整數倍顯示，配合
 // image-rendering:pixelated 保持像素銳利不模糊（2026-12-22 用戶回報
 // 線上版畫質不如本機；非整數縮放會糊，整數倍不會）
