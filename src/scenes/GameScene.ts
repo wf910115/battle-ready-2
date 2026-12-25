@@ -7812,7 +7812,7 @@ export class GameScene extends Phaser.Scene {
     if ((this.inBossLevel || this.encounterActive) && this.bossRef?.active && this.bossRef.bossState
       && this.bossRef.bossState !== 'idle'
       && !this.inputLocked() && !this.settlePhase) this.bossBarShown = true;
-    const showBoss = this.bossBarShown && (this.inBossLevel || this.encounterActive); (window as any).__bossBar = showBoss;
+    const showBoss = this.bossBarShown && (this.inBossLevel || this.encounterActive); (window as any).__bossBar = showBoss; (window as any).__inGame = !this.screenWait && !this.popupAlien;
     if (this.textures.exists('hud_text_boss') && this.bossLabel.texture.key !== 'hud_text_boss') {
       this.bossLabel.setTexture('hud_text_boss');
       this.setRegOrigin(this.bossLabel, 23, 4);

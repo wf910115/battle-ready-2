@@ -42,7 +42,10 @@ function watchDpr(){
 watchDpr();
 </script><script>
 if(matchMedia('(pointer:coarse)').matches){
- const key=(code,k,down)=>dispatchEvent(new KeyboardEvent(down?'keydown':'keyup',{code,key:k}));
+ const key=(code,k,down)=>{const e=new KeyboardEvent(down?'keydown':'keyup',{code,key:k,bubbles:true});
+   const kc={KeyW:87,KeyA:65,KeyS:83,KeyD:68,KeyX:88,Space:32}[code];
+   Object.defineProperty(e,'keyCode',{value:kc});Object.defineProperty(e,'which',{value:kc});
+   dispatchEvent(e);document.querySelector('canvas')?.dispatchEvent(e)};
  const joy=document.getElementById('joy'),knob=document.getElementById('joy-knob');
  let joyId=null;const held={};
  const setDir=(code,k,on)=>{if(held[code]!==on){held[code]=on;key(code,k,on)}};
@@ -63,7 +66,7 @@ if(matchMedia('(pointer:coarse)').matches){
      const c=document.querySelector('canvas');if(!c)continue;const r=c.getBoundingClientRect();
      const gx=(t.clientX-r.left)/r.width*600,gy=(t.clientY-r.top)/r.height*400;
      if(Math.hypot(gx-300,gy-355)<55){dialId=t.identifier;key('KeyX','x',true)}
-     else if(atkId===null){atkId=t.identifier;key('Space',' ',true);
+     else if(atkId===null){atkId=t.identifier;if(window.__inGame)key('Space',' ',true);
        c.dispatchEvent(new PointerEvent('pointerdown',{clientX:t.clientX,clientY:t.clientY,pointerId:1,pointerType:'touch',bubbles:true}));
        c.dispatchEvent(new MouseEvent('mousedown',{clientX:t.clientX,clientY:t.clientY,bubbles:true}))}
    } e.preventDefault();
