@@ -452,7 +452,7 @@ export class MenuScene extends Phaser.Scene {
       // Battle Ready II 新 PLAY 頁（2026-12-25 用戶定）：600x443 完整置中、無 PLAY 按鈕、任意鍵/點擊進下一幕
       this.scale.resize(600, 443);
       this.img(300, 221, 'gui-cover2');
-      const hint = this.add.text(300, 221, 'Press any key or click anywhere', { fontSize: '20px', color: '#ffffff', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setAlpha(1).setDepth(9999);
+      const hint = this.add.text(300, 221, 'Press any key or click anywhere', { fontFamily: 'Arial, Helvetica, sans-serif', fontSize: '20px', color: '#ffffff', stroke: '#000000', strokeThickness: 4 }).setOrigin(0.5).setAlpha(1).setDepth(9999);
       this.tweens.add({ targets: hint, alpha: 0.45, duration: 700, yoyo: true, repeat: -1 });
       const adv = () => { if (this.page === 'title') { this.scale.resize(600, 400); this.goNext(); } };
       this.input.once('pointerdown', adv);
