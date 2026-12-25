@@ -51,7 +51,7 @@ export class MenuScene extends Phaser.Scene {
   private introMusicWanted = false; // music_intro 缺檔待補播（Boot stall 丟棄/遲到）
   // 事件型按鍵失焦 repeat 恢復（第134輪，同 GameScene freshPress）
   private physicallyDown = new Set<string>();
-  private repeatRecoveryArmed = false; // 同 GameScene（第135輪）：create 清空不武裝、失焦/hidden 才武裝
+  private padPrevA=false; private repeatRecoveryArmed = false; // 同 GameScene（第135輪）：create 清空不武裝、失焦/hidden 才武裝
   private repeatRecoveryCodes = new Set<string>(); // 第136輪：僅失焦當下按住的鍵+回前景1秒窗
   private recoveryDeadline = 0;
   private freshPress(e: KeyboardEvent): boolean {
@@ -98,6 +98,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
+    const gp=navigator.getGamepads?.().find(g=>g); const pa=!!gp?.buttons[0]?.pressed; if(pa&&!this.padPrevA&&this.page==='title'){this.scale.resize(600,400);this.goNext();} this.padPrevA=pa;
     this.audioClock = Math.min(this.audioClock + delta, 3 * (1000 / 30)); // MAX_STEPS 3，丟棄 backlog
     // 每 render 最多 1 主步（第145輪，比照彈窗第143輪）：Menu 無
     // gameplay，intro_anim 尾段/黑幕/文字 blend 皆 1 幀/格短幀，
@@ -448,7 +449,15 @@ export class MenuScene extends Phaser.Scene {
     this.blackFade(); // score 每畫面開頭 black 4 幀（depth 最上層）
 
     if (page === 'title') {
-      this.img(300, 200, 'gui-cover'); // 600x400 原圖滿版
+      // Battle Ready II 新 PLAY 頁（2026-12-25 用戶定）：600x443 完整置中、無 PLAY 按鈕、任意鍵/點擊進下一幕
+      this.scale.resize(600, 443);
+      this.img(300, 221, 'gui-cover2');
+      const hint = this.add.text(300, 221, 'Press any key or click anywhere', { fontSize: '18px', color: '#ffffff' }).setOrigin(0.5).setAlpha(0.7).setDepth(9999);
+      this.tweens.add({ targets: hint, alpha: 0.15, duration: 700, yoyo: true, repeat: -1 });
+      const adv = () => { if (this.page === 'title') { this.scale.resize(600, 400); this.goNext(); } };
+      this.input.once('pointerdown', adv);
+      this.input.keyboard!.once('keydown', adv);
+      return;
       // anim_play_button filmLoop 16f 不循環（filmloop-frames.md）：
       // omni_load_03(3f) -> omni_load_04(3f) -> omni_load_05(10f 停住)，
       // loc (309,346)、81x81 原尺寸、reg (40,40)

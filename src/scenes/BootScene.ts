@@ -401,7 +401,7 @@ export class BootScene extends Phaser.Scene {
       [-2, -30, 22, 11], [22, -30, 21, 11], [38, -12, 17, 21], [40, 10, 7, 21],
       [38, 32, 17, 21], [23, 40, 22, 12],
     ];
-    this.load.image('gui-cover', 'assets/gui/cover.png');
+    this.load.image('gui-cover', 'assets/gui/cover.png'); this.load.image('gui-cover2', 'assets/gui/cover2.png');
     this.load.image('gui-omni_load_01', 'assets/gui/omni_load_01.png');
     LOADBAR_REG.forEach((_, i) =>
       this.load.image(`gui-omni_loadbar_${String(i + 1).padStart(2, '0')}`,
