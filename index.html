@@ -6,8 +6,14 @@
 #minimap{display:none;align-items:center;justify-content:center;width:380px;height:400px}
 #minimap-wrap{position:relative;line-height:0}
 #minimap-img{max-width:380px;max-height:400px;display:block}
-#minimap-dot{position:absolute;width:11px;height:11px;border-radius:50%;background:#ff2020;border:2px solid #fff;transform:translate(-50%,-50%);pointer-events:none}canvas{image-rendering:auto !important;touch-action:none}html,body{overscroll-behavior:none}</style>
-</head><body><div id="game"></div><div id="minimap"><div id="minimap-wrap"><img id="minimap-img" alt="" /><div id="minimap-dot"></div></div></div><script type="module" src="/src/main.ts"></script><script>
+#minimap-dot{position:absolute;width:11px;height:11px;border-radius:50%;background:#ff2020;border:2px solid #fff;transform:translate(-50%,-50%);pointer-events:none}canvas{image-rendering:auto !important;touch-action:none}html,body{overscroll-behavior:none}#touch{display:none}
+@media(pointer:coarse){#minimap{display:none!important}#touch{display:block;position:fixed;inset:0;pointer-events:none;z-index:10}
+.tbtn{position:absolute;width:64px;height:64px;background:rgba(180,180,180,.45);border:2px solid rgba(255,255,255,.5);border-radius:6px;color:rgba(60,60,60,.8);font-size:28px;display:flex;align-items:center;justify-content:center;pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none}
+.tbtn:active{background:rgba(220,220,220,.65)}
+#t-up{left:84px;bottom:152px}#t-down{left:84px;bottom:16px}#t-left{left:16px;bottom:84px}#t-right{left:152px;bottom:84px}
+#t-atk{right:16px;bottom:84px;width:76px;height:76px;border-radius:50%;font-size:15px}
+#t-x{right:108px;bottom:16px;width:76px;height:76px;border-radius:50%;font-size:15px}}</style>
+</head><body><div id="game"></div><div id="minimap"><div id="minimap-wrap"><img id="minimap-img" alt="" /><div id="minimap-dot"></div></div></div><div id="touch"><div class="tbtn" id="t-up">▲</div><div class="tbtn" id="t-down">▼</div><div class="tbtn" id="t-left">◀</div><div class="tbtn" id="t-right">▶</div><div class="tbtn" id="t-atk">ATK</div><div class="tbtn" id="t-x">X</div></div><script type="module" src="/src/main.ts"></script><script>
 // 整數倍放大：600x400 原生畫面以 1x/2x/3x 整數倍顯示，配合
 // image-rendering:pixelated 保持像素銳利不模糊（2026-12-22 用戶回報
 // 線上版畫質不如本機；非整數縮放會糊，整數倍不會）
@@ -33,4 +39,13 @@ function watchDpr(){
     .addEventListener('change',()=>{watchDpr();fitCanvas();dispatchEvent(new Event('resize'));},{once:true}); // 先重新武裝再處理（第143輪）：fit/resize listener 拋錯不使監聽永久失效
 }
 watchDpr();
+</script><script>
+for(const[id,code,key]of[['t-up','KeyW','w'],['t-down','KeyS','s'],['t-left','KeyA','a'],['t-right','KeyD','d'],['t-atk','Space',' '],['t-x','KeyX','x']]){
+ const el=document.getElementById(id);
+ const dn=e=>{e.preventDefault();dispatchEvent(new KeyboardEvent('keydown',{code,key}))};
+ const up=e=>{e.preventDefault();dispatchEvent(new KeyboardEvent('keyup',{code,key}))};
+ el.addEventListener('touchstart',dn,{passive:false});el.addEventListener('touchend',up,{passive:false});
+ el.addEventListener('touchcancel',up,{passive:false});
+ el.addEventListener('mousedown',dn);el.addEventListener('mouseup',up);el.addEventListener('mouseleave',up);
+}
 </script></body></html>
