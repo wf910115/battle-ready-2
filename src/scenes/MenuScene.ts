@@ -450,6 +450,7 @@ export class MenuScene extends Phaser.Scene {
 
     if (page === 'title') {
       // 回歸原版 PLAY 頁（2026-12-26 用戶定）：舊圖+PLAY 圖標，另加任意鍵/點擊進下一幕（無提示字）
+      this.img(300, 200, 'gui-cover');
       const adv = () => { if (this.page === 'title') this.goNext(); };
       this.input.once('pointerdown', adv);
       this.input.keyboard!.once('keydown', adv);
