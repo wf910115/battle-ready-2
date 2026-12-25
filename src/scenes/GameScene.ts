@@ -4106,7 +4106,11 @@ export class GameScene extends Phaser.Scene {
           // 不 snap 時 updateView 滑行掃圖、updateStreaming 沿途 spawn
           // 敵人即 VOID 永不 despawn，等於免費掃圖啟動整段路徑（第123輪）
           this.player.busy = false;
-          this.player.invincible = false;
+          // Boss遭遇戰重生2秒無敵（用戶2026-12-25）：閃爍提示
+          if (this.encounterActive) { this.player.invincible = true;
+            const blink=this.time.addEvent({delay:100,repeat:19,callback:()=>this.player.setAlpha(this.player.alpha<1?1:0.4)});
+            this.afterMainFrames(60,()=>{blink.remove();this.player.setAlpha(1);this.player.invincible=false;});
+          } else this.player.invincible = false;
           this.transform.shadowFormId = null;
           this.player.stopMoving();
           // 續作同圖重生：原版回大廳 INTRO 重起 startMusic，此處重生補播當前
