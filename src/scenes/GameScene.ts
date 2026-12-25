@@ -1084,7 +1084,7 @@ export class GameScene extends Phaser.Scene {
         this.enemies?.getChildren().forEach((o) =>
           this.setFrameOrigin(o as Phaser.GameObjects.Image));
       });
-      this.events.on(Phaser.Scenes.Events.POST_UPDATE, () => this.applyPosZ());
+      this.events.on(Phaser.Scenes.Events.POST_UPDATE, () => { this.applyPosZ(); if (this.transform?.greenBgVisible) this.player?.setDepth(9052); }); // 蹲姿漏幀修復:POST_UPDATE後確保玩家在綠光之上
     }
     this.cameras.main.roundPixels = true; // Director loc 整數座標，tile 邊界不閃爍
 
