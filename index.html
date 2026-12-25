@@ -63,12 +63,16 @@ if(matchMedia('(pointer:coarse)').matches){
      const c=document.querySelector('canvas');if(!c)continue;const r=c.getBoundingClientRect();
      const gx=(t.clientX-r.left)/r.width*600,gy=(t.clientY-r.top)/r.height*400;
      if(Math.hypot(gx-300,gy-355)<55){dialId=t.identifier;key('KeyX','x',true)}
-     else if(atkId===null){atkId=t.identifier;key('Space',' ',true)}
+     else if(atkId===null){atkId=t.identifier;key('Space',' ',true);
+       c.dispatchEvent(new PointerEvent('pointerdown',{clientX:t.clientX,clientY:t.clientY,pointerId:1,pointerType:'touch',bubbles:true}));
+       c.dispatchEvent(new MouseEvent('mousedown',{clientX:t.clientX,clientY:t.clientY,bubbles:true}))}
    } e.preventDefault();
  },{passive:false});
  const end=e=>{for(const t of e.changedTouches){
    if(t.identifier===dialId){dialId=null;key('KeyX','x',false)}
-   if(t.identifier===atkId){atkId=null;key('Space',' ',false)}}};
+   if(t.identifier===atkId){atkId=null;key('Space',' ',false);
+       const c=document.querySelector('canvas');if(c){c.dispatchEvent(new PointerEvent('pointerup',{clientX:t.clientX,clientY:t.clientY,pointerId:1,pointerType:'touch',bubbles:true}));
+       c.dispatchEvent(new MouseEvent('mouseup',{clientX:t.clientX,clientY:t.clientY,bubbles:true}))}}}};
  touch.addEventListener('touchend',end);touch.addEventListener('touchcancel',end);
  setInterval(()=>document.body.classList.toggle('bossbar',!!window.__bossBar),300);
 }
