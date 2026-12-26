@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@vercel/analytics": "^2.0.1",
+    "@supabase/supabase-js": "^2.121.0",
     "phaser": "^3.80.1"
   },
   "devDependencies": {
