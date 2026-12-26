@@ -3,9 +3,9 @@
 <link rel="icon" href="data:," />
 <title>Battle Ready: Ultimate Alien</title>
 <style>html,body{margin:0;height:100%;background:#1c211b;display:flex;align-items:center;justify-content:center;gap:18px}
-#minimap{display:none;align-items:center;justify-content:center;width:380px;height:400px}
+#minimap{display:none;pointer-events:none;position:fixed;right:calc(50% - 294px);top:calc(50% - 194px);width:150px;height:auto;z-index:9;transition:top .3s}body.bossbar #minimap{top:calc(50% - 146px)}
 #minimap-wrap{position:relative;line-height:0}
-#minimap-img{max-width:380px;max-height:400px;display:block}
+#minimap-img{max-width:150px;max-height:160px;display:block;image-rendering:pixelated}
 #minimap-dot{position:absolute;width:11px;height:11px;border-radius:50%;background:#ff2020;border:2px solid #fff;transform:translate(-50%,-50%);pointer-events:none}canvas{image-rendering:auto !important;touch-action:none}html,body{overscroll-behavior:none}#rotate{display:none}
 @media(pointer:coarse) and (orientation:portrait){#rotate{display:flex;position:fixed;inset:0;background:rgba(0,0,0,.85);color:#fff;z-index:20;align-items:center;justify-content:center;font-size:22px;text-align:center;padding:24px}}#touch{display:none}
 @media(pointer:coarse){#touch{display:block;position:fixed;inset:0;z-index:10;touch-action:none;pointer-events:none}
