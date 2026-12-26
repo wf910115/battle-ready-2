@@ -51,7 +51,7 @@ export class MenuScene extends Phaser.Scene {
   private introMusicWanted = false; // music_intro 缺檔待補播（Boot stall 丟棄/遲到）
   // 事件型按鍵失焦 repeat 恢復（第134輪，同 GameScene freshPress）
   private physicallyDown = new Set<string>();
-  private padPrevA=false; private repeatRecoveryArmed = false; // 同 GameScene（第135輪）：create 清空不武裝、失焦/hidden 才武裝
+  private padPrevA=false; private padPrevB=false; private repeatRecoveryArmed = false; // 同 GameScene（第135輪）：create 清空不武裝、失焦/hidden 才武裝
   private repeatRecoveryCodes = new Set<string>(); // 第136輪：僅失焦當下按住的鍵+回前景1秒窗
   private recoveryDeadline = 0;
   private freshPress(e: KeyboardEvent): boolean {
@@ -98,7 +98,12 @@ export class MenuScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
-    const gp=navigator.getGamepads?.().find(g=>g); const pa=!!gp?.buttons[0]?.pressed; if(pa&&!this.padPrevA&&this.page==='title'){this.goNext();} this.padPrevA=pa;
+    // 手把（用戶2026-12-25）：A=確認（PLAY/NEXT，照 Space 邏輯含選取 BACK 時確認）、B=取消（BACK，照 Esc）
+    const gp=navigator.getGamepads?.().find(g=>g);
+    const pa=!!gp?.buttons[0]?.pressed, pb=!!gp?.buttons[1]?.pressed;
+    if(pa&&!this.padPrevA){ if(this.page==='title'||this.page==='loadgame'||this.selectionNext) this.goNext(); else this.goPrev(); }
+    if(pb&&!this.padPrevB) this.goPrev();
+    this.padPrevA=pa; this.padPrevB=pb;
     this.audioClock = Math.min(this.audioClock + delta, 3 * (1000 / 30)); // MAX_STEPS 3，丟棄 backlog
     // 每 render 最多 1 主步（第145輪，比照彈窗第143輪）：Menu 無
     // gameplay，intro_anim 尾段/黑幕/文字 blend 皆 1 幀/格短幀，
