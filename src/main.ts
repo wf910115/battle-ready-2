@@ -1,7 +1,11 @@
 import Phaser from 'phaser';
+import { inject } from '@vercel/analytics';
 import { BootScene } from './scenes/BootScene';
 import { GameScene } from './scenes/GameScene';
 import { MenuScene } from './scenes/MenuScene';
+
+// Initialize Vercel Web Analytics
+inject();
 
 /**
  * 原版 Battle Ready 畫布為 600x400 原生解析度（素材原尺寸 1:1、不拉伸），
