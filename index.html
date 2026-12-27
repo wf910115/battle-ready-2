@@ -62,7 +62,7 @@ if(matchMedia('(pointer:coarse)').matches){
  const touch=document.getElementById('touch');let atkId=null,dialId=null;
  addEventListener('touchstart',e=>{
    for(const t of e.changedTouches){
-     if(t.target.closest('#joy'))continue;
+     if(t.target.closest('#joy')||t.target.closest('button,input'))continue;
      const c=document.querySelector('canvas');if(!c)continue;const r=c.getBoundingClientRect();
      const gx=(t.clientX-r.left)/r.width*600,gy=(t.clientY-r.top)/r.height*400;
      if(Math.hypot(gx-300,gy-355)<55){dialId=t.identifier;key('KeyX','x',true)}
