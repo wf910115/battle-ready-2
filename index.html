@@ -60,7 +60,7 @@ if(matchMedia('(pointer:coarse)').matches){
  addEventListener('touchcancel',joyEnd);
  // 畫面空白處攻擊 / 中下錶面長短按變身
  const touch=document.getElementById('touch');let atkId=null,dialId=null;
- addEventListener('touchstart',e=>{
+ addEventListener('touchstart',e=>{if(e.target.closest&&e.target.closest('button,input'))return;
    for(const t of e.changedTouches){
      if(t.target.closest('#joy')||t.target.closest('button,input'))continue;
      const c=document.querySelector('canvas');if(!c)continue;const r=c.getBoundingClientRect();
