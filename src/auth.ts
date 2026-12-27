@@ -47,7 +47,7 @@ async function upload(uid: string): Promise<boolean> {
   const bundle = readBundle();
   const { error } = await supabase.from('saves')
     .upsert({ user_id: uid, data: JSON.stringify({ v: 2, ...bundle }) });
-  if (error) return false;
+  if (error) { console.error('cloud upload failed', error); (window as any).__syncError=error.message; return false; }
   try { localStorage.setItem(lastSyncedKey(uid), bundle.main ?? ''); } catch { /* 略過 */ }
   lastSeenBundle = JSON.stringify(bundle);
   return true;
@@ -102,15 +102,7 @@ export async function syncSave(force = false){
         }
         // lastSeenBundle 為空＝首次同步，方向不明：不動，維持現況。
       }
-    } else if (lastSynced !== null && cloud.main === lastSynced) {
-      await upload(user.id); // 只有本機動過（含清檔）：上傳，不合併免復活
-    } else if (lastSynced !== null && (localMain ?? '') === lastSynced) {
-      // 只有雲端動過：整包下載取代
-      applyExtra(cloud.extra, false);
-      localStorage.setItem(MAIN_KEY, cloud.main);
-      try { localStorage.setItem(lastSyncedKey(user.id), cloud.main); } catch { /* 略過 */ }
-      localChanged = true;
-    } else {
+    } else { // 一律合併（完成聯集/分數取高），避免 lastSynced 誤判漏同步
       // 兩邊都動過 / 首次登入兩邊都有：union + max 合併，誰的進度都不丟
       const local = loadSave();
       const remote = decodeSaveString(cloud.main);
