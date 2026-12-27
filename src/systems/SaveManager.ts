@@ -163,15 +163,23 @@ function parseLegacySave(decoded: string): SaveData | null {
   return { completed, points };
 }
 
-/** load（1_91.ls）：無存檔/格式不符回傳 null，呼叫端保留預設值；永不 throw（安全 fallback） */
-export function loadSave(): SaveData | null {
+/** 解碼任意來源（本機/雲端）的存檔字串；格式不符回傳 null，永不 throw */
+export function decodeSaveString(s: string | null): SaveData | null {
   try {
-    const s = localStorage.getItem(FILE_NAME);
     if (!s || s.length > 8192) return null; // 合法存檔 base64 <300 字元，防竄改長字串
     const cipher = atob(s); // base64decode
     // 原版：value(lf.Decrypt(base64decode(s)))，驗證 list 長度與 version
     const plain = lingoFish().decrypt(cipher).replace(/\0+$/, '');
     return parseLingoSave(plain) ?? parseLegacySave(cipher);
+  } catch {
+    return null;
+  }
+}
+
+/** load（1_91.ls）：無存檔/格式不符回傳 null，呼叫端保留預設值；永不 throw（安全 fallback） */
+export function loadSave(): SaveData | null {
+  try {
+    return decodeSaveString(localStorage.getItem(FILE_NAME));
   } catch {
     return null;
   }
