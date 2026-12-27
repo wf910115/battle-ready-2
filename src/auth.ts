@@ -21,6 +21,7 @@ interface CloudBundle { main: string | null; extra: Record<string, string | null
 let currentUserId: string | null = null;
 let syncing = false;
 let initialSyncedFor: string | null = null;
+let lastSeenBundle = '';
 
 function lastSyncedKey(uid: string) { return `Ben10_cloud_synced_${uid}`; }
 function readBundle(): CloudBundle {
@@ -41,12 +42,14 @@ function parseCloud(data: string | null): CloudBundle | null {
   } catch { /* 舊格式：整串就是主存檔 */ }
   return { main: data, extra: {} };
 }
+function bundleString(): string { return JSON.stringify(readBundle()); }
 async function upload(uid: string): Promise<boolean> {
   const bundle = readBundle();
   const { error } = await supabase.from('saves')
     .upsert({ user_id: uid, data: JSON.stringify({ v: 2, ...bundle }) });
   if (error) return false;
   try { localStorage.setItem(lastSyncedKey(uid), bundle.main ?? ''); } catch { /* 略過 */ }
+  lastSeenBundle = JSON.stringify(bundle);
   return true;
 }
 function applyExtra(extra: Record<string, string | null>, merge: boolean) {
@@ -72,10 +75,10 @@ function applyExtra(extra: Record<string, string | null>, merge: boolean) {
   }
 }
 
-export async function syncSave(){
+export async function syncSave(force = false){
   const {data:{user}} = await supabase.auth.getUser(); if(!user) return;
   currentUserId = user.id;
-  if (syncing || initialSyncedFor === user.id) return;
+  if (syncing || (!force && initialSyncedFor === user.id)) return;
   syncing = true;
   try {
     const {data} = await supabase.from('saves').select('data').eq('user_id',user.id).maybeSingle();
@@ -87,6 +90,18 @@ export async function syncSave(){
       if (localMain) await upload(user.id);
     } else if (cloud.main === localMain) {
       try { localStorage.setItem(lastSyncedKey(user.id), localMain ?? ''); } catch { /* 略過 */ }
+      // 主存檔相同但附加 key（stage/encounter 等）不同：用 lastSeenBundle
+      // 分辨是本機剛改的（上傳，否則只動附加 key 永遠上不了雲端）還是
+      // 另一台改的（下載，不可拿舊值蓋回去）。
+      if (JSON.stringify(readBundle().extra) !== JSON.stringify(cloud.extra)) {
+        if (lastSeenBundle && bundleString() !== lastSeenBundle) {
+          await upload(user.id);
+        } else if (lastSeenBundle) {
+          applyExtra(cloud.extra, false);
+          localChanged = true;
+        }
+        // lastSeenBundle 為空＝首次同步，方向不明：不動，維持現況。
+      }
     } else if (lastSynced !== null && cloud.main === lastSynced) {
       await upload(user.id); // 只有本機動過（含清檔）：上傳，不合併免復活
     } else if (lastSynced !== null && (localMain ?? '') === lastSynced) {
@@ -112,6 +127,7 @@ export async function syncSave(){
       }
     }
     initialSyncedFor = user.id;
+    lastSeenBundle = bundleString();
     // 下載/合併改了本機存檔時，遊戲 session 已載入舊值：重整一次套用。
     // 重整後本機==雲端==lastSynced，不會再觸發，不會無限重整。
     if (localChanged) location.reload();
@@ -120,18 +136,26 @@ export async function syncSave(){
   }
 }
 
-// 遊玩中存檔變化自動上傳（登入狀態下每 5 秒檢查；切背景/關頁補送）
+// 遊玩中存檔變化自動同步（登入狀態下每 5 秒檢查；切背景/關頁補送）。
+// 不可直接 upload：另一台裝置可能已推進雲端，這台的舊存檔一有變化就
+// 整包上傳會把對方進度蓋掉（兩台同時開著時最容易發生）。改走
+// syncSave(true) 的三方判斷：只有本機動過才上傳、只有雲端動過就
+// 下載、兩邊都動過就 union+max 合併，兩邊最後變成同一份。
 async function flushIfChanged(){
   if (!currentUserId || syncing || initialSyncedFor !== currentUserId) return;
-  const localMain = localStorage.getItem(MAIN_KEY) ?? '';
-  if (localMain === (localStorage.getItem(lastSyncedKey(currentUserId)) ?? '')) return;
-  syncing = true;
-  try { await upload(currentUserId); } finally { syncing = false; }
+  if (bundleString() === lastSeenBundle) return;
+  await syncSave(true);
 }
 if (typeof window !== 'undefined') {
   setInterval(() => { void flushIfChanged(); }, 5000);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) void flushIfChanged();
+    // 切回這個分頁/捷徑時主動拉一次：另一台剛玩完的進度直接同步過來，
+    // 不用重整或重新登入才看得到。
+    else if (currentUserId && initialSyncedFor === currentUserId) void syncSave(true);
+  });
+  window.addEventListener('focus', () => {
+    if (currentUserId && initialSyncedFor === currentUserId) void syncSave(true);
   });
   window.addEventListener('pagehide', () => { void flushIfChanged(); });
 }
@@ -156,7 +180,7 @@ export function mountAuthUI(){
   const refresh=async()=>{const {data:{user}}=await supabase.auth.getUser();
     $('authBtn').textContent=user?(user.email??'PLAYER').split('@')[0]+' · OUT':'LOGIN'; if(user) syncSave();};
   $('authBtn').onclick=async()=>{const {data:{user}}=await supabase.auth.getUser();
-    if(user){await supabase.auth.signOut();currentUserId=null;initialSyncedFor=null;refresh();} else panel.style.display='flex';};
+    if(user){await supabase.auth.signOut();currentUserId=null;initialSyncedFor=null;lastSeenBundle='';refresh();} else panel.style.display='flex';};
   $('authClose').onclick=()=>panel.style.display='none';
   $('authLogin').onclick=async()=>{const {error}=await supabase.auth.signInWithPassword({email:($('authEmail') as HTMLInputElement).value,password:($('authPass') as HTMLInputElement).value});
     if(error)$('authMsg').textContent=error.message; else{panel.style.display='none';refresh();}};
