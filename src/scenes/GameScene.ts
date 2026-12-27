@@ -7971,7 +7971,7 @@ export class GameScene extends Phaser.Scene {
           : this.textures.exists(`omn_large_${a.id}`) ? `omn_large_${a.id}`
           : resolveStateTextureKey(this.textures, a.id, 'default');
         // 圖集遲到完成時 ensurePopupFlash 會把這張靜圖換成動畫
-        this.popupFlashFallback = img(300, 136, animKey, 10501);
+        this.popupFlashFallback = img(300, 136, animKey, 10501).setVisible(false); // 圖集載入中不閃錶面占位（2026-12-27 用戶回報）
       }
       }
       // 滑鼠按鈕（behavior_popup_CancelButton 1_115 / StartButton 1_116.ls）：
