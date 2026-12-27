@@ -47,7 +47,7 @@ async function upload(uid: string): Promise<boolean> {
   const bundle = readBundle();
   const { error } = await supabase.from('saves')
     .upsert({ user_id: uid, data: JSON.stringify({ v: 2, ...bundle }) });
-  if (error) { console.error('cloud upload failed', error); (window as any).__syncError=error.message; return false; }
+  if (error) { const b=document.getElementById('authBtn'); if(b)b.textContent='SYNC ERR: '+error.message; return false; }
   try { localStorage.setItem(lastSyncedKey(uid), bundle.main ?? ''); } catch { /* 略過 */ }
   lastSeenBundle = JSON.stringify(bundle);
   return true;
@@ -81,7 +81,8 @@ export async function syncSave(force = false){
   if (syncing || (!force && initialSyncedFor === user.id)) return;
   syncing = true;
   try {
-    const {data} = await supabase.from('saves').select('data').eq('user_id',user.id).maybeSingle();
+    const {data,error:selErr} = await supabase.from('saves').select('data').eq('user_id',user.id).maybeSingle();
+    if(selErr){const b=document.getElementById('authBtn'); if(b)b.textContent='SYNC ERR: '+selErr.message; return;}
     const cloud = parseCloud(data?.data ?? null);
     const localMain = localStorage.getItem(MAIN_KEY);
     const lastSynced = localStorage.getItem(lastSyncedKey(user.id));
