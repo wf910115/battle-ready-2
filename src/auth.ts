@@ -154,7 +154,7 @@ export function mountAuthUI(){
   document.body.appendChild(panel);
   const $=(id:string)=>document.getElementById(id)!;
   const refresh=async()=>{const {data:{user}}=await supabase.auth.getUser();
-    $('authBtn').textContent=user?(user.email??'PLAYER')+' · LOGOUT':'LOGIN'; if(user) syncSave();};
+    $('authBtn').textContent=user?(user.email??'PLAYER').split('@')[0]+' · OUT':'LOGIN'; if(user) syncSave();};
   $('authBtn').onclick=async()=>{const {data:{user}}=await supabase.auth.getUser();
     if(user){await supabase.auth.signOut();currentUserId=null;initialSyncedFor=null;refresh();} else panel.style.display='flex';};
   $('authClose').onclick=()=>panel.style.display='none';
