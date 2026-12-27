@@ -148,6 +148,7 @@ async function flushIfChanged(){
 }
 if (typeof window !== 'undefined') {
   setInterval(() => { void flushIfChanged(); }, 5000);
+  setInterval(() => { if (currentUserId && initialSyncedFor === currentUserId) void syncSave(true); }, 15000); // 定期拉雲端，另一台進度自動同步
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) void flushIfChanged();
     // 切回這個分頁/捷徑時主動拉一次：另一台剛玩完的進度直接同步過來，
