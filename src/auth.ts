@@ -137,8 +137,8 @@ if (typeof window !== 'undefined') {
 }
 export function mountAuthUI(){
   const bar=document.createElement('div');
-  bar.style.cssText='position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:9999;font-family:Arial,sans-serif';
-  bar.innerHTML='<button id="authBtn" style="background:#111;color:#7CFC00;border:2px solid #7CFC00;padding:3px 8px;font-size:12px;border-radius:6px;cursor:pointer;font-weight:bold">LOGIN</button>';
+  bar.style.cssText='position:fixed;top:4px;left:4px;z-index:9999;font-family:Arial,sans-serif';
+  bar.innerHTML='<button id="authBtn" style="background:#111;color:#7CFC00;border:2px solid #7CFC00;padding:2px 6px;font-size:10px;opacity:.85;border-radius:6px;cursor:pointer;font-weight:bold">LOGIN</button>';
   document.body.appendChild(bar);
   const panel=document.createElement('div');
   panel.style.cssText='display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:10000;align-items:center;justify-content:center;font-family:Arial,sans-serif';
