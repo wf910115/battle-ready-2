@@ -16,6 +16,7 @@ const EXTRA_KEYS = [
   'Ben10_BattleReady_stage',
   'Ben10_BattleReady_stage2completed',
   'Ben10_BattleReady_encounterDoneForCount',
+  'Ben10_BattleReady_clearedAt',
 ];
 interface CloudBundle { main: string | null; extra: Record<string, string | null> }
 let currentUserId: string | null = null;
@@ -63,7 +64,7 @@ function applyExtra(extra: Record<string, string | null>, merge: boolean) {
     if (!merge) {
       if (cloudVal === null) localStorage.removeItem(k);
       else localStorage.setItem(k, cloudVal);
-    } else if (k.endsWith('encounterDoneForCount')) {
+    } else if (k.endsWith('clearedAt') || k.endsWith('encounterDoneForCount')) {
       const cur = parseInt(localStorage.getItem(k) ?? '0', 10) || 0;
       const inc = parseInt(cloudVal ?? '0', 10) || 0;
       localStorage.setItem(k, String(Math.max(cur, inc)));
@@ -126,7 +127,21 @@ export async function syncSave(force = false){
       if (remote && local && local.completed.size === 0 && local.points === 0
           && (remote.completed.size > 0 || remote.points > 0)
           && (lastSeenMain === cloud.main || lastSynced === cloud.main)) {
+        // 記下清檔時間隨 bundle 上雲：另一台看到較新的 clearedAt 且本機
+        // 自上次同步後沒推進，就接受清零，不可用 union 把舊進度復活上傳。
+        try { localStorage.setItem('Ben10_BattleReady_clearedAt', String(Date.now())); } catch { /* 略過 */ }
         await upload(user.id);
+      } else if (remote && local && remote.completed.size === 0 && remote.points === 0
+          && (local.completed.size > 0 || local.points > 0)
+          && parseInt(cloud.extra['Ben10_BattleReady_clearedAt'] ?? '0', 10)
+             > parseInt(localStorage.getItem('Ben10_BattleReady_clearedAt') ?? '0', 10)
+          && lastSynced === localMain) {
+        // 另一台清了檔、本機自上次同步後沒新進度：接受清零（含附加 key）。
+        // 本機若已推進（localMain !== lastSynced）則走下方合併，保住新進度。
+        if (cloud.main) localStorage.setItem(MAIN_KEY, cloud.main);
+        applyExtra(cloud.extra, false);
+        localChanged = true;
+        try { localStorage.setItem(lastSyncedKey(user.id), cloud.main ?? ''); } catch { /* 略過 */ }
       } else if (remote) {
         applyExtra(cloud.extra, true);
         const merged = new Set([...(local?.completed ?? []), ...remote.completed]);
