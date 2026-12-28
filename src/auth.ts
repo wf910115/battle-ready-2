@@ -22,6 +22,9 @@ let currentUserId: string | null = null;
 let syncing = false;
 let initialSyncedFor: string | null = null;
 let lastSeenBundle = '';
+let authLabel = 'LOGIN';
+function setSyncError(msg: string) { const b=document.getElementById('authBtn'); if(b){ b.textContent='SYNC ERR'; b.title=msg; } }
+function clearSyncError() { const b=document.getElementById('authBtn'); if(b && b.textContent==='SYNC ERR'){ b.textContent=authLabel; b.title=''; } }
 
 function lastSyncedKey(uid: string) { return `Ben10_cloud_synced_${uid}`; }
 function readBundle(): CloudBundle {
@@ -47,7 +50,8 @@ async function upload(uid: string): Promise<boolean> {
   const bundle = readBundle();
   const { error } = await supabase.from('saves')
     .upsert({ user_id: uid, data: JSON.stringify({ v: 2, ...bundle }) });
-  if (error) { const b=document.getElementById('authBtn'); if(b)b.textContent='SYNC ERR: '+error.message; return false; }
+  if (error) { setSyncError(error.message); return false; }
+  clearSyncError();
   try { localStorage.setItem(lastSyncedKey(uid), bundle.main ?? ''); } catch { /* 略過 */ }
   lastSeenBundle = JSON.stringify(bundle);
   return true;
@@ -69,6 +73,9 @@ function applyExtra(extra: Record<string, string | null>, merge: boolean) {
         const inc = JSON.parse(cloudVal ?? '[]') as unknown[];
         localStorage.setItem(k, JSON.stringify([...new Set([...cur, ...inc])]));
       } catch { /* 格式壞就保留本機 */ }
+    } else if (k.endsWith('_stage')) {
+      if (cloudVal === '2' || localStorage.getItem(k) === '2') localStorage.setItem(k, '2');
+      else if (cloudVal !== null && localStorage.getItem(k) === null) localStorage.setItem(k, cloudVal);
     } else if (cloudVal !== null && localStorage.getItem(k) === null) {
       localStorage.setItem(k, cloudVal);
     }
@@ -82,7 +89,7 @@ export async function syncSave(force = false){
   syncing = true;
   try {
     const {data,error:selErr} = await supabase.from('saves').select('data').eq('user_id',user.id).maybeSingle();
-    if(selErr){const b=document.getElementById('authBtn'); if(b)b.textContent='SYNC ERR: '+selErr.message; return;}
+    if(selErr){setSyncError(selErr.message); return;}
     const cloud = parseCloud(data?.data ?? null);
     const localMain = localStorage.getItem(MAIN_KEY);
     const lastSynced = localStorage.getItem(lastSyncedKey(user.id));
@@ -95,19 +102,32 @@ export async function syncSave(force = false){
       // 分辨是本機剛改的（上傳，否則只動附加 key 永遠上不了雲端）還是
       // 另一台改的（下載，不可拿舊值蓋回去）。
       if (JSON.stringify(readBundle().extra) !== JSON.stringify(cloud.extra)) {
-        if (lastSeenBundle && bundleString() !== lastSeenBundle) {
-          await upload(user.id);
-        } else if (lastSeenBundle) {
-          applyExtra(cloud.extra, false);
-          localChanged = true;
-        }
-        // lastSeenBundle 為空＝首次同步，方向不明：不動，維持現況。
+        // 附加 key 一律合併（encounter 取 max、stage2 取 union、stage 取高），
+        // 不可整包下載覆蓋：首次同步方向不明時，舊寫法會在下一輪 15 秒拉取
+        // 把本機較新的 encounter/stage 蓋回雲端舊值。合併後與雲端不同就上傳。
+        const beforeExtra = JSON.stringify(readBundle().extra);
+        applyExtra(cloud.extra, true);
+        if (JSON.stringify(readBundle().extra) !== beforeExtra) localChanged = true;
+        if (JSON.stringify(readBundle().extra) !== JSON.stringify(cloud.extra)) await upload(user.id);
       }
     } else { // 一律合併（完成聯集/分數取高），避免 lastSynced 誤判漏同步
       // 兩邊都動過 / 首次登入兩邊都有：union + max 合併，誰的進度都不丟
       const local = loadSave();
       const remote = decodeSaveString(cloud.main);
-      if (remote) {
+      // 本機剛清檔（全零）且雲端仍是上次同步那份＝使用者有意重置
+      // （NEWGAME combo / WIN 後清檔）：直接上傳清零，不可 union 把
+      // 已清掉的進度從雲端復活。雲端若已被另一台推進（與 lastSeen
+      // 不同）則仍走合併，保住另一台的新進度。
+      let lastSeenMain: string | null = null;
+      try { lastSeenMain = (JSON.parse(lastSeenBundle) as CloudBundle).main; } catch { /* 首次同步 */ }
+      // lastSeenBundle 只在記憶體：清檔後立刻關頁（pagehide 補送不保證
+      // 完成）再重開，它是空的，只靠它判斷清零會被 union 復活。持久化
+      // 的 lastSynced 同樣代表「雲端自上次同步後沒被另一台動過」，一併認。
+      if (remote && local && local.completed.size === 0 && local.points === 0
+          && (remote.completed.size > 0 || remote.points > 0)
+          && (lastSeenMain === cloud.main || lastSynced === cloud.main)) {
+        await upload(user.id);
+      } else if (remote) {
         applyExtra(cloud.extra, true);
         const merged = new Set([...(local?.completed ?? []), ...remote.completed]);
         const points = Math.max(local?.points ?? 0, remote.points);
@@ -172,7 +192,7 @@ export function mountAuthUI(){
   document.body.appendChild(panel);
   const $=(id:string)=>document.getElementById(id)!;
   const refresh=async()=>{const {data:{user}}=await supabase.auth.getUser();
-    $('authBtn').textContent=user?(user.email??'PLAYER').split('@')[0]+' · OUT':'LOGIN'; if(user) syncSave();};
+    authLabel=user?(user.email??'PLAYER').split('@')[0]+' · OUT':'LOGIN'; $('authBtn').textContent=authLabel; if(user) syncSave();};
   $('authBtn').onclick=async()=>{const {data:{user}}=await supabase.auth.getUser();
     if(user){await supabase.auth.signOut();currentUserId=null;initialSyncedFor=null;lastSeenBundle='';refresh();} else panel.style.display='flex';};
   $('authClose').onclick=()=>panel.style.display='none';
