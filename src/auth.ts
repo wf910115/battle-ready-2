@@ -95,8 +95,28 @@ export async function syncSave(force = false){
     const localMain = localStorage.getItem(MAIN_KEY);
     const lastSynced = localStorage.getItem(lastSyncedKey(user.id));
     let localChanged = false;
+    const cloudClearedAt = parseInt(cloud?.extra['Ben10_BattleReady_clearedAt'] ?? '0', 10) || 0;
+    const localClearedAt = parseInt(localStorage.getItem('Ben10_BattleReady_clearedAt') ?? '0', 10) || 0;
     if (!cloud?.main) {
       if (localMain) await upload(user.id);
+    } else if (cloudClearedAt > localClearedAt && lastSynced !== null && lastSynced === localMain) {
+      // 另一台清過檔（clearedAt 較新）且本機自上次同步後沒推進：雲端是
+      // 清檔後的新血統，整包取代，不可 union。舊判斷只擋雲端主存檔全零
+      // 的情況——對方清檔後先玩出新進度才輪到本機同步時，union 會把
+      // 本機舊完成/分數/encounter 合併復活進新血統。
+      const beforeExtra = JSON.stringify(readBundle().extra);
+      if (cloud.main !== localMain) { localStorage.setItem(MAIN_KEY, cloud.main); localChanged = true; }
+      applyExtra(cloud.extra, false);
+      const afterExtra = readBundle().extra;
+      if (JSON.stringify({ ...afterExtra, Ben10_BattleReady_clearedAt: null })
+          !== JSON.stringify({ ...JSON.parse(beforeExtra), Ben10_BattleReady_clearedAt: null })) localChanged = true;
+      try { localStorage.setItem(lastSyncedKey(user.id), cloud.main); } catch { /* 略過 */ }
+    } else if (localClearedAt > cloudClearedAt && lastSynced === cloud.main) {
+      // 本機清過檔（clearedAt 較新）且雲端自上次同步後沒被另一台推進：
+      // 本機是清檔後的新血統，整包上傳，不可 union。涵蓋清檔後先玩出
+      // 新進度才同步、登出清檔再登入；雲端若已被另一台推進
+      // （lastSynced !== cloud.main）仍走下方合併，保住對方新進度。
+      await upload(user.id);
     } else if (cloud.main === localMain) {
       try { localStorage.setItem(lastSyncedKey(user.id), localMain ?? ''); } catch { /* 略過 */ }
       // 主存檔相同但附加 key（stage/encounter 等）不同：用 lastSeenBundle

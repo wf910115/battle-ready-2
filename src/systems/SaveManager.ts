@@ -303,6 +303,10 @@ export function saveGame(
 
 /** 清除存檔（標題畫面 NEWGAME combo，class_Screen_Title 1_99.ls）：全 0 + points 0 後 save */
 export function clearSave(): void {
+  // 清檔當下就記 clearedAt（雲端同步靠它分辨新舊血統）：只在同步上傳
+  // 清零時才記的話，清檔後先玩出新進度、或登出狀態清檔再登入，
+  // clearedAt 缺席，auth 會走 union 把清掉的舊進度合併復活。
+  try { localStorage.setItem('Ben10_BattleReady_clearedAt', String(Date.now())); } catch { /* 同步退化為舊判斷 */ }
   const epochBefore = readEpoch();
   bumpEpoch(); // 先 bump：其他分頁據此辨識清檔、改 delta 模式防復活
   // 先移除主存檔再寫全零：主 key setItem 拋錯（quota 滿/隱私模式）時
