@@ -28,6 +28,22 @@ function setSyncError(msg: string) { const b=document.getElementById('authBtn');
 function clearSyncError() { const b=document.getElementById('authBtn'); if(b && b.textContent==='SYNC ERR'){ b.textContent=authLabel; b.title=''; } }
 
 function lastSyncedKey(uid: string) { return `Ben10_cloud_synced_${uid}`; }
+// 本機存檔歸屬：同一台裝置換帳號登入時，上一位帳號的本機進度不可
+// 合併進新帳號（反之亦然）。owner 記錄本機存檔屬於哪個 uid；換帳號
+// 時先把舊帳號整包 stash 起來、還原新帳號自己的 stash（沒有就清空
+// 本機等雲端下載），舊帳號下次登入再還原。訪客（無 owner）進度照舊
+// 由第一個登入的帳號繼承。
+const OWNER_KEY = 'Ben10_cloud_owner';
+const STASH_PREFIX = 'Ben10_cloud_stash_';
+function applyBundle(bundle: CloudBundle) {
+  if (bundle.main === null) localStorage.removeItem(MAIN_KEY);
+  else localStorage.setItem(MAIN_KEY, bundle.main);
+  for (const k of EXTRA_KEYS) {
+    const v = bundle.extra[k];
+    if (v === null || v === undefined) localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  }
+}
 function readBundle(): CloudBundle {
   const extra: Record<string, string | null> = {};
   for (const k of EXTRA_KEYS) extra[k] = localStorage.getItem(k);
@@ -92,9 +108,56 @@ export async function syncSave(force = false){
     const {data,error:selErr} = await supabase.from('saves').select('data').eq('user_id',user.id).maybeSingle();
     if(selErr){setSyncError(selErr.message); return;}
     const cloud = parseCloud(data?.data ?? null);
+    let localChanged = false;
+    // 換帳號防污染（雲端抓取成功後才動本機，抓取失敗維持原狀下次重試）：
+    // owner 與目前登入者不同 → stash 舊帳號整包、還原新帳號自己的本機
+    // 存檔（無 stash 就清空本機，之後走雲端下載或全新開始），絕不把
+    // 舊帳號進度 union 進新帳號。owner 缺席（舊版升級/訪客）時，先用
+    // 其他 uid 的 lastSynced 與本機主存檔完全相符者推定歸屬；推定不出
+    // 才視為訪客進度由目前帳號繼承。
+    {
+      let owner = localStorage.getItem(OWNER_KEY);
+      if (!owner) {
+        const curMain = localStorage.getItem(MAIN_KEY);
+        if (curMain) {
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('Ben10_cloud_synced_')) {
+              const uid = k.slice('Ben10_cloud_synced_'.length);
+              if (uid !== user.id && localStorage.getItem(k) === curMain) { owner = uid; break; }
+            }
+          }
+        }
+      }
+      if (!owner || owner === user.id) {
+        try { localStorage.setItem(OWNER_KEY, user.id); } catch { /* 略過 */ }
+      } else {
+        const before = bundleString();
+        try { localStorage.setItem(STASH_PREFIX + owner, before); } catch { /* 略過 */ }
+        let restored = false;
+        const stashRaw = localStorage.getItem(STASH_PREFIX + user.id);
+        if (stashRaw) {
+          try {
+            const stash = JSON.parse(stashRaw) as CloudBundle;
+            applyBundle({ main: stash.main ?? null, extra: stash.extra ?? {} });
+            restored = true;
+            localStorage.removeItem(STASH_PREFIX + user.id);
+          } catch { /* stash 壞掉就當沒有，走清空+雲端下載 */ }
+        }
+        if (!restored) applyBundle({ main: null, extra: {} });
+        try { localStorage.setItem(OWNER_KEY, user.id); } catch { /* 略過 */ }
+        // bump epoch：其他分頁 session 還載著舊帳號進度，靠 epoch 變化
+        // 進 delta 模式，不可把舊帳號進度整包寫回新帳號本機存檔。
+        try {
+          const ep = parseInt(localStorage.getItem('Ben10_BattleReady_epoch') ?? '0', 10) || 0;
+          localStorage.setItem('Ben10_BattleReady_epoch', String((ep + 1) % 1000000000));
+        } catch { /* 略過 */ }
+        lastSeenBundle = '';
+        if (bundleString() !== before) localChanged = true;
+      }
+    }
     const localMain = localStorage.getItem(MAIN_KEY);
     const lastSynced = localStorage.getItem(lastSyncedKey(user.id));
-    let localChanged = false;
     const cloudClearedAt = parseInt(cloud?.extra['Ben10_BattleReady_clearedAt'] ?? '0', 10) || 0;
     const localClearedAt = parseInt(localStorage.getItem('Ben10_BattleReady_clearedAt') ?? '0', 10) || 0;
     if (!cloud?.main) {
